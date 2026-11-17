@@ -8,9 +8,10 @@ metadata:
 spec:
   image: {{ image }}
   port: 8080
+  # Fast antall: idle-CPU ligger rundt HPA-målet (50 % av 50m), så autoskaleringen flappet og startet pods hele døgnet.
   replicas:
     min: 2
-    max: 4
+    max: 2
   resources:
     limits:
       memory: 704Mi
