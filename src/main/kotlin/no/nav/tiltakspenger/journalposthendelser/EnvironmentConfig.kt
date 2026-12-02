@@ -39,7 +39,7 @@ sealed interface EnvironmentConfig {
 
 data object LocalConfig : EnvironmentConfig {
     override val profile = Profile.LOCAL
-    override val httpPort = 8080
+    override val httpPort = 8087
     override val logbackConfigurationFile = "logback.local.xml"
 
     // Appen har ingen lokal kjørehistorikk mot eksterne tjenester; url'er og scopes er tomme lokalt.
