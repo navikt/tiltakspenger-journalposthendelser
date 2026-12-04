@@ -34,6 +34,7 @@ class JournalposthendelseConsumer(
             valueDeserializer = KafkaAvroDeserializer(),
             groupId = groupId,
         ),
+        kanLoggeKey = true,
         consume = ::consume,
         clock = clock,
         meterRegistry = meterRegistry,
