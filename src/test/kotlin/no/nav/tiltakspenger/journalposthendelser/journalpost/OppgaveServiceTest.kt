@@ -1,12 +1,8 @@
 package no.nav.tiltakspenger.journalposthendelser.journalpost
 
 import arrow.core.left
-import arrow.core.right
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
-import io.mockk.coEvery
-import io.mockk.coVerify
-import io.mockk.mockk
 import kotlinx.coroutines.test.runTest
 import no.nav.tiltakspenger.journalposthendelser.journalpost.domene.Brevkode
 import no.nav.tiltakspenger.journalposthendelser.journalpost.domene.JournalposthendelseIkkeBehandlet
@@ -14,50 +10,58 @@ import no.nav.tiltakspenger.journalposthendelser.journalpost.http.oppgave.FinnOp
 import no.nav.tiltakspenger.journalposthendelser.journalpost.http.oppgave.OppgaveClient
 import no.nav.tiltakspenger.journalposthendelser.journalpost.http.oppgave.OppgaveResponse
 import no.nav.tiltakspenger.journalposthendelser.journalpost.http.oppgave.OppgaveType
+import no.nav.tiltakspenger.journalposthendelser.journalpost.http.oppgave.OpprettOppgaveRequest
 import no.nav.tiltakspenger.journalposthendelser.journalpost.repository.JournalposthendelseDB
 import no.nav.tiltakspenger.journalposthendelser.testutils.fnrGenerator
-import no.nav.tiltakspenger.journalposthendelser.testutils.tomHttpKlientMetadata
+import no.nav.tiltakspenger.journalposthendelser.testutils.nesteJournalpostId
+import no.nav.tiltakspenger.journalposthendelser.testutils.testTokenProvider
 import no.nav.tiltakspenger.journalposthendelser.testutils.withMigratedDb
 import no.nav.tiltakspenger.libs.common.CorrelationId
-import no.nav.tiltakspenger.libs.common.JournalpostId
 import no.nav.tiltakspenger.libs.common.TikkendeKlokke
 import no.nav.tiltakspenger.libs.common.nå
-import no.nav.tiltakspenger.libs.httpklient.HttpKlientError
+import no.nav.tiltakspenger.libs.httpklient.infra.transport.FakeHttpTransport
+import no.nav.tiltakspenger.libs.json.objectMapper
 import org.junit.jupiter.api.Test
+import tools.jackson.module.kotlin.readValue
 import java.time.Clock
 
-// TODO jah: OppgaveClient mockes her.
-// Kunne vært ekte e2e ved å bruke en reell OppgaveClient med FakeHttpTransport (som OppgaveClientTest gjør), så hele flyten dekkes uten mockk.
 class OppgaveServiceTest {
-    private val journalpostId = JournalpostId("4567")
-    private val fnr = fnrGenerator.generer().verdi
     private val saksnummer = "34567"
     private val oppgaveId = 9876
     private val tittel = "Klage på tiltakspenger"
 
-    private inner class TestKontekst {
-        val oppgaveClient = mockk<OppgaveClient>()
+    private class TestKontekst {
+        val journalpostId = nesteJournalpostId()
+        val fnr = fnrGenerator.generer().verdi
         val clock: Clock = TikkendeKlokke()
+        val oppgaveTransport = FakeHttpTransport()
+        val oppgaveClient = OppgaveClient(
+            baseUrl = "http://oppgave",
+            clock = clock,
+            authTokenProvider = testTokenProvider,
+            transport = oppgaveTransport,
+        )
 
-        init {
-            coEvery { oppgaveClient.finnOppgaver(any(), any(), any()) } returns FinnOppgaveResponse(antallTreffTotalt = 0, oppgaver = emptyList()).right()
-            coEvery { oppgaveClient.opprettOppgave(any(), any()) } returns oppgaveId.right()
+        fun køIngenÅpneOppgaver() {
+            oppgaveTransport.leggIKøJson(FinnOppgaveResponse(antallTreffTotalt = 0, oppgaver = emptyList()))
         }
+
+        fun køOpprettOppgave(id: Int) {
+            oppgaveTransport.leggIKøJson(OppgaveResponse(id), statusCode = 201)
+        }
+
+        fun opprettOppgaveKall(): List<OpprettOppgaveRequest> = oppgaveTransport.mottatteKall
+            .filter { it.metode == "POST" }
+            .map { objectMapper.readValue<OpprettOppgaveRequest>(it.bodyTekst) }
     }
 
     private fun medKontekst(block: TestKontekst.() -> Unit) = TestKontekst().block()
 
-    private fun uventetStatus() = HttpKlientError.UventetStatus(
-        statusCode = 500,
-        body = "{}",
-        metadata = tomHttpKlientMetadata(500),
-    )
-
     @Test
     fun `finnesApenOppgave - oppgavekallet feiler - returnerer JournalposthendelseIkkeBehandlet`() = medKontekst {
-        withMigratedDb(runIsolated = true) { testDataHelper ->
+        withMigratedDb { testDataHelper ->
             runTest {
-                coEvery { oppgaveClient.finnOppgaver(any(), any(), any()) } returns uventetStatus().left()
+                oppgaveTransport.leggIKøStatusForAlleForsøk(500, body = "{}")
                 val oppgaveService = OppgaveService(oppgaveClient, testDataHelper.journalposthendelseRepo, clock)
 
                 oppgaveService.finnesApenOppgave(
@@ -70,9 +74,9 @@ class OppgaveServiceTest {
 
     @Test
     fun `opprettFordelingsoppgave - duplikatsjekken feiler - returnerer JournalposthendelseIkkeBehandlet`() = medKontekst {
-        withMigratedDb(runIsolated = true) { testDataHelper ->
+        withMigratedDb { testDataHelper ->
             runTest {
-                coEvery { oppgaveClient.finnOppgaver(any(), any(), any()) } returns uventetStatus().left()
+                oppgaveTransport.leggIKøStatusForAlleForsøk(500, body = "{}")
                 val journalposthendelseRepo = testDataHelper.journalposthendelseRepo
                 val oppgaveService = OppgaveService(oppgaveClient, journalposthendelseRepo, clock)
                 val journalposthendelseDB = JournalposthendelseDB(
@@ -88,19 +92,21 @@ class OppgaveServiceTest {
                     CorrelationId.generate(),
                 ) shouldBe JournalposthendelseIkkeBehandlet.left()
 
-                coVerify(exactly = 0) { oppgaveClient.opprettOppgave(any(), any()) }
+                opprettOppgaveKall().size shouldBe 0
             }
         }
     }
 
     @Test
     fun `opprettFordelingsoppgave - apen oppgave finnes fra for - gjenbruker oppgave-iden`() = medKontekst {
-        withMigratedDb(runIsolated = true) { testDataHelper ->
+        withMigratedDb { testDataHelper ->
             runTest {
-                coEvery { oppgaveClient.finnOppgaver(any(), any(), any()) } returns FinnOppgaveResponse(
-                    antallTreffTotalt = 1,
-                    oppgaver = listOf(OppgaveResponse(oppgaveId)),
-                ).right()
+                oppgaveTransport.leggIKøJson(
+                    FinnOppgaveResponse(
+                        antallTreffTotalt = 1,
+                        oppgaver = listOf(OppgaveResponse(oppgaveId)),
+                    ),
+                )
                 val journalposthendelseRepo = testDataHelper.journalposthendelseRepo
                 val oppgaveService = OppgaveService(oppgaveClient, journalposthendelseRepo, clock)
                 val journalposthendelseDB = JournalposthendelseDB(
@@ -120,16 +126,17 @@ class OppgaveServiceTest {
                 journalposthendelseFraDB?.oppgaveId shouldBe oppgaveId.toString()
                 journalposthendelseFraDB?.oppgavetype shouldBe OppgaveType.FORDELING
 
-                coVerify(exactly = 0) { oppgaveClient.opprettOppgave(any(), any()) }
+                opprettOppgaveKall().size shouldBe 0
             }
         }
     }
 
     @Test
     fun `opprettJournalforingsoppgave - opprettelsen feiler - returnerer JournalposthendelseIkkeBehandlet`() = medKontekst {
-        withMigratedDb(runIsolated = true) { testDataHelper ->
+        withMigratedDb { testDataHelper ->
             runTest {
-                coEvery { oppgaveClient.opprettOppgave(any(), any()) } returns uventetStatus().left()
+                køIngenÅpneOppgaver()
+                oppgaveTransport.leggIKøStatusForAlleForsøk(500, body = "{}")
                 val journalposthendelseRepo = testDataHelper.journalposthendelseRepo
                 val oppgaveService = OppgaveService(oppgaveClient, journalposthendelseRepo, clock)
                 val journalposthendelseDB = JournalposthendelseDB(
@@ -154,8 +161,10 @@ class OppgaveServiceTest {
 
     @Test
     fun `opprettOppgaveForPapirsoknad - papirsoknad - oppretter oppgave`() = medKontekst {
-        withMigratedDb(runIsolated = true) { testDataHelper ->
+        withMigratedDb { testDataHelper ->
             runTest {
+                køIngenÅpneOppgaver()
+                køOpprettOppgave(oppgaveId)
                 val journalposthendelseRepo = testDataHelper.journalposthendelseRepo
                 val oppgaveService = OppgaveService(oppgaveClient, journalposthendelseRepo, clock)
                 val journalposthendelseDB = JournalposthendelseDB(
@@ -180,14 +189,17 @@ class OppgaveServiceTest {
                 journalposthendelseFraDB?.oppgavetype shouldBe OppgaveType.BEHANDLE_SAK
                 journalposthendelseFraDB?.oppgaveOpprettetTidspunkt shouldNotBe null
 
-                coVerify(exactly = 1) { oppgaveClient.opprettOppgave(match { it.oppgavetype == OppgaveType.BEHANDLE_SAK.kode && it.personident == fnr && it.journalpostId == journalpostId.toString() }, any()) }
+                val request = opprettOppgaveKall().single()
+                request.oppgavetype shouldBe OppgaveType.BEHANDLE_SAK.kode
+                request.personident shouldBe fnr
+                request.journalpostId shouldBe journalpostId.toString()
             }
         }
     }
 
     @Test
     fun `opprettOppgaveForPapirsoknad - papirsoknad, har opprettet oppgave - oppretter ingenting`() = medKontekst {
-        withMigratedDb(runIsolated = true) { testDataHelper ->
+        withMigratedDb { testDataHelper ->
             runTest {
                 val journalposthendelseRepo = testDataHelper.journalposthendelseRepo
                 val oppgaveService = OppgaveService(oppgaveClient, journalposthendelseRepo, clock)
@@ -216,15 +228,17 @@ class OppgaveServiceTest {
                 journalposthendelseFraDB?.oppgavetype shouldBe OppgaveType.BEHANDLE_SAK
                 journalposthendelseFraDB?.oppgaveOpprettetTidspunkt shouldNotBe null
 
-                coVerify(exactly = 0) { oppgaveClient.opprettOppgave(any(), any()) }
+                opprettOppgaveKall().size shouldBe 0
             }
         }
     }
 
     @Test
     fun `opprettJournalforingsoppgave - klage - oppretter oppgave`() = medKontekst {
-        withMigratedDb(runIsolated = true) { testDataHelper ->
+        withMigratedDb { testDataHelper ->
             runTest {
+                køIngenÅpneOppgaver()
+                køOpprettOppgave(oppgaveId)
                 val journalposthendelseRepo = testDataHelper.journalposthendelseRepo
                 val oppgaveService = OppgaveService(oppgaveClient, journalposthendelseRepo, clock)
                 val journalposthendelseDB = JournalposthendelseDB(
@@ -249,14 +263,17 @@ class OppgaveServiceTest {
                 journalposthendelseFraDB?.oppgavetype shouldBe OppgaveType.JOURNALFORING
                 journalposthendelseFraDB?.oppgaveOpprettetTidspunkt shouldNotBe null
 
-                coVerify(exactly = 1) { oppgaveClient.opprettOppgave(match { it.oppgavetype == OppgaveType.JOURNALFORING.kode && it.personident == fnr && it.beskrivelse == tittel }, any()) }
+                val request = opprettOppgaveKall().single()
+                request.oppgavetype shouldBe OppgaveType.JOURNALFORING.kode
+                request.personident shouldBe fnr
+                request.beskrivelse shouldBe tittel
             }
         }
     }
 
     @Test
     fun `opprettJournalforingsoppgave - klage, har opprettet oppgave - oppretter ingenting`() = medKontekst {
-        withMigratedDb(runIsolated = true) { testDataHelper ->
+        withMigratedDb { testDataHelper ->
             runTest {
                 val journalposthendelseRepo = testDataHelper.journalposthendelseRepo
                 val oppgaveService = OppgaveService(oppgaveClient, journalposthendelseRepo, clock)
@@ -285,15 +302,17 @@ class OppgaveServiceTest {
                 journalposthendelseFraDB?.oppgavetype shouldBe OppgaveType.JOURNALFORING
                 journalposthendelseFraDB?.oppgaveOpprettetTidspunkt shouldNotBe null
 
-                coVerify(exactly = 0) { oppgaveClient.opprettOppgave(any(), any()) }
+                opprettOppgaveKall().size shouldBe 0
             }
         }
     }
 
     @Test
     fun `opprettFordelingsoppgave - klage - oppretter oppgave`() = medKontekst {
-        withMigratedDb(runIsolated = true) { testDataHelper ->
+        withMigratedDb { testDataHelper ->
             runTest {
+                køIngenÅpneOppgaver()
+                køOpprettOppgave(oppgaveId)
                 val journalposthendelseRepo = testDataHelper.journalposthendelseRepo
                 val oppgaveService = OppgaveService(oppgaveClient, journalposthendelseRepo, clock)
                 val journalposthendelseDB = JournalposthendelseDB(
@@ -314,14 +333,17 @@ class OppgaveServiceTest {
                 journalposthendelseFraDB?.oppgavetype shouldBe OppgaveType.FORDELING
                 journalposthendelseFraDB?.oppgaveOpprettetTidspunkt shouldNotBe null
 
-                coVerify(exactly = 1) { oppgaveClient.opprettOppgave(match { it.oppgavetype == OppgaveType.FORDELING.kode && it.personident == null && it.journalpostId == journalpostId.toString() }, any()) }
+                val request = opprettOppgaveKall().single()
+                request.oppgavetype shouldBe OppgaveType.FORDELING.kode
+                request.personident shouldBe null
+                request.journalpostId shouldBe journalpostId.toString()
             }
         }
     }
 
     @Test
     fun `opprettFordelingsoppgave - klage, har opprettet oppgave - oppretter ingenting`() = medKontekst {
-        withMigratedDb(runIsolated = true) { testDataHelper ->
+        withMigratedDb { testDataHelper ->
             runTest {
                 val journalposthendelseRepo = testDataHelper.journalposthendelseRepo
                 val oppgaveService = OppgaveService(oppgaveClient, journalposthendelseRepo, clock)
@@ -346,7 +368,7 @@ class OppgaveServiceTest {
                 journalposthendelseFraDB?.oppgavetype shouldBe OppgaveType.FORDELING
                 journalposthendelseFraDB?.oppgaveOpprettetTidspunkt shouldNotBe null
 
-                coVerify(exactly = 0) { oppgaveClient.opprettOppgave(any(), any()) }
+                opprettOppgaveKall().size shouldBe 0
             }
         }
     }

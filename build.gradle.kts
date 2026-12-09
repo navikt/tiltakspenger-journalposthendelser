@@ -13,7 +13,6 @@ val lz4Version = "1.12.0"
 // Samme versjon som `kafka` i tiltakspenger-libs sin versjonskatalog; se constraint-blokka under for hvorfor den må være strict.
 val kafkaVersion = "4.3.2"
 val caffeineVersion = "3.2.4"
-val mockkVersion = "1.14.11"
 val prometeusVersion = "1.17.1"
 val testContainersVersion = "2.0.5"
 val kotestVersion = "6.2.4"
@@ -195,8 +194,6 @@ dependencies {
     testImplementation("no.nav.tiltakspenger.libs:konsist-regler:$felleslibVersion")
     testImplementation(platform("org.junit:junit-bom:6.1.3"))
     testImplementation("org.junit.jupiter:junit-jupiter")
-    testImplementation("io.mockk:mockk:${mockkVersion}")
-    testImplementation("io.mockk:mockk-dsl-jvm:${mockkVersion}")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
     testImplementation("io.kotest:kotest-assertions-core:$kotestVersion")
     testImplementation("io.ktor:ktor-server-test-host:${ktorVersion}")
@@ -291,8 +288,9 @@ tasks {
         useJUnitPlatform()
         // https://phauer.com/2018/best-practices-unit-testing-kotlin/
         systemProperty("junit.jupiter.testinstance.lifecycle.default", "per_class")
-        // https://github.com/mockito/mockito/issues/3037#issuecomment-1588199599
-        jvmArgs("-XX:+EnableDynamicAgentLoading")
+        systemProperty("junit.jupiter.execution.parallel.enabled", "true")
+        systemProperty("junit.jupiter.execution.parallel.mode.default", "concurrent")
+        systemProperty("junit.jupiter.execution.parallel.mode.classes.default", "concurrent")
         testLogging {
             // Vi logger bare feilede og hoppede tester når Gradle kjører.
             events("skipped", "failed")

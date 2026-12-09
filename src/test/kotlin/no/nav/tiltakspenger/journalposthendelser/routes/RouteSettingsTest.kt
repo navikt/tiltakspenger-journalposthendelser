@@ -8,10 +8,20 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.server.testing.testApplication
 import io.micrometer.prometheusmetrics.PrometheusConfig
 import io.micrometer.prometheusmetrics.PrometheusMeterRegistry
-import io.mockk.mockk
+import no.nav.tiltakspenger.journalposthendelser.journalpost.JournalpostService
+import no.nav.tiltakspenger.journalposthendelser.journalpost.JournalposthendelseService
+import no.nav.tiltakspenger.journalposthendelser.journalpost.OppgaveService
+import no.nav.tiltakspenger.journalposthendelser.journalpost.http.dokarkiv.DokarkivClient
+import no.nav.tiltakspenger.journalposthendelser.journalpost.http.oppgave.OppgaveClient
+import no.nav.tiltakspenger.journalposthendelser.journalpost.http.pdl.PdlClient
+import no.nav.tiltakspenger.journalposthendelser.journalpost.http.saf.SafJournalpostClient
+import no.nav.tiltakspenger.journalposthendelser.journalpost.http.saksbehandlingapi.SaksbehandlingApiClient
 import no.nav.tiltakspenger.journalposthendelser.journalpost.kafka.JournalposthendelseConsumer
+import no.nav.tiltakspenger.journalposthendelser.testutils.journalposthendelseRepoUtenDb
 import no.nav.tiltakspenger.journalposthendelser.testutils.lokalAvroKafkaConfig
+import no.nav.tiltakspenger.journalposthendelser.testutils.testTokenProvider
 import no.nav.tiltakspenger.libs.common.fixedClock
+import no.nav.tiltakspenger.libs.httpklient.infra.transport.FakeHttpTransport
 import no.nav.tiltakspenger.libs.ktor.common.oppstart.Readiness
 import org.junit.jupiter.api.Test
 
@@ -47,10 +57,30 @@ class RouteSettingsTest {
         val meterRegistry = PrometheusMeterRegistry(PrometheusConfig.DEFAULT)
         application { setupRoutes(readiness = Readiness(), meterRegistry = meterRegistry) }
 
+        val repo = journalposthendelseRepoUtenDb()
+        val transport = FakeHttpTransport()
+        val journalposthendelseService = JournalposthendelseService(
+            safJournalpostClient = SafJournalpostClient("http://saf", fixedClock, testTokenProvider, transport = transport),
+            journalposthendelseRepo = repo,
+            pdlClient = PdlClient("http://pdl", fixedClock, testTokenProvider, transport = transport),
+            journalpostService = JournalpostService(
+                saksbehandlingApiClient = SaksbehandlingApiClient("http://saksbehandling-api", fixedClock, testTokenProvider, transport = transport),
+                dokarkivClient = DokarkivClient("http://dokarkiv", fixedClock, testTokenProvider, transport = transport),
+                journalposthendelseRepo = repo,
+                clock = fixedClock,
+            ),
+            oppgaveService = OppgaveService(
+                oppgaveClient = OppgaveClient("http://oppgave", fixedClock, testTokenProvider, transport = transport),
+                journalposthendelseRepo = repo,
+                clock = fixedClock,
+            ),
+            clock = fixedClock,
+        )
+
         JournalposthendelseConsumer(
             topic = "test-topic-metrics",
             avroKafkaConfig = lokalAvroKafkaConfig,
-            journalposthendelseService = mockk(),
+            journalposthendelseService = journalposthendelseService,
             clock = fixedClock,
             meterRegistry = meterRegistry,
         )

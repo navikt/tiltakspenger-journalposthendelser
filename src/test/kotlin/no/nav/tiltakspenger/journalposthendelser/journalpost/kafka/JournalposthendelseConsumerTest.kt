@@ -1,28 +1,62 @@
 package no.nav.tiltakspenger.journalposthendelser.journalpost.kafka
 
-import arrow.core.left
-import arrow.core.right
 import io.kotest.assertions.throwables.shouldNotThrowAny
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry
-import io.mockk.coEvery
-import io.mockk.coVerify
-import io.mockk.every
-import io.mockk.mockk
 import kotlinx.coroutines.test.runTest
 import no.nav.joarkjournalfoeringhendelser.JournalfoeringHendelseRecord
+import no.nav.tiltakspenger.journalposthendelser.journalpost.JournalpostService
 import no.nav.tiltakspenger.journalposthendelser.journalpost.JournalposthendelseService
-import no.nav.tiltakspenger.journalposthendelser.journalpost.domene.JournalposthendelseIkkeBehandlet
+import no.nav.tiltakspenger.journalposthendelser.journalpost.OppgaveService
+import no.nav.tiltakspenger.journalposthendelser.journalpost.http.dokarkiv.DokarkivClient
+import no.nav.tiltakspenger.journalposthendelser.journalpost.http.oppgave.FinnOppgaveResponse
+import no.nav.tiltakspenger.journalposthendelser.journalpost.http.oppgave.OppgaveClient
+import no.nav.tiltakspenger.journalposthendelser.journalpost.http.pdl.PdlClient
+import no.nav.tiltakspenger.journalposthendelser.journalpost.http.saf.SafJournalpostClient
+import no.nav.tiltakspenger.journalposthendelser.journalpost.http.saksbehandlingapi.SaksbehandlingApiClient
+import no.nav.tiltakspenger.journalposthendelser.journalpost.repository.JournalposthendelseRepo
+import no.nav.tiltakspenger.journalposthendelser.testutils.journalposthendelseRepoUtenDb
 import no.nav.tiltakspenger.journalposthendelser.testutils.lokalAvroKafkaConfig
+import no.nav.tiltakspenger.journalposthendelser.testutils.nesteJournalpostId
+import no.nav.tiltakspenger.journalposthendelser.testutils.testTokenProvider
+import no.nav.tiltakspenger.journalposthendelser.testutils.withMigratedDb
+import no.nav.tiltakspenger.libs.common.JournalpostId
 import no.nav.tiltakspenger.libs.common.fixedClock
+import no.nav.tiltakspenger.libs.httpklient.infra.transport.FakeHttpTransport
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
 
 class JournalposthendelseConsumerTest {
-    private class TestKontekst {
-        val journalposthendelseService = mockk<JournalposthendelseService>()
+    private class TestKontekst(
+        repo: JournalposthendelseRepo = journalposthendelseRepoUtenDb(),
+    ) {
+        val safTransport = FakeHttpTransport()
+        val pdlTransport = FakeHttpTransport()
+        val saksbehandlingTransport = FakeHttpTransport()
+        val dokarkivTransport = FakeHttpTransport()
+        val oppgaveTransport = FakeHttpTransport()
+
+        val journalposthendelseService = JournalposthendelseService(
+            safJournalpostClient = SafJournalpostClient("http://saf", fixedClock, testTokenProvider, transport = safTransport),
+            journalposthendelseRepo = repo,
+            pdlClient = PdlClient("http://pdl", fixedClock, testTokenProvider, transport = pdlTransport),
+            journalpostService = JournalpostService(
+                saksbehandlingApiClient = SaksbehandlingApiClient("http://saksbehandling-api", fixedClock, testTokenProvider, transport = saksbehandlingTransport),
+                dokarkivClient = DokarkivClient("http://dokarkiv", fixedClock, testTokenProvider, transport = dokarkivTransport),
+                journalposthendelseRepo = repo,
+                clock = fixedClock,
+            ),
+            oppgaveService = OppgaveService(
+                oppgaveClient = OppgaveClient("http://oppgave", fixedClock, testTokenProvider, transport = oppgaveTransport),
+                journalposthendelseRepo = repo,
+                clock = fixedClock,
+            ),
+            clock = fixedClock,
+        )
+
         val consumer = JournalposthendelseConsumer(
             topic = "test-topic",
             avroKafkaConfig = lokalAvroKafkaConfig,
@@ -30,62 +64,87 @@ class JournalposthendelseConsumerTest {
             clock = fixedClock,
             meterRegistry = SimpleMeterRegistry(),
         )
+
+        fun køJournalførtJournalpost() {
+            safTransport.leggIKøJson(
+                """
+                {
+                  "data": {
+                    "journalpost": {
+                      "avsenderMottaker": null,
+                      "bruker": null,
+                      "datoOpprettet": "2024-01-02T03:04:05",
+                      "dokumenter": [],
+                      "journalposttype": "I",
+                      "journalstatus": "JOURNALFOERT",
+                      "kanal": null,
+                      "kanalnavn": null,
+                      "opprettetAvNavn": null,
+                      "sak": null,
+                      "skjerming": null,
+                      "tema": "IND",
+                      "temanavn": null,
+                      "tittel": "Test"
+                    }
+                  },
+                  "errors": null
+                }
+                """.trimIndent(),
+            )
+            oppgaveTransport.leggIKøJson(FinnOppgaveResponse(antallTreffTotalt = 0, oppgaver = emptyList()))
+        }
     }
 
-    fun journalføringshendelseFraKafka(
-        hendelsesType: String = "TemaEndret",
-    ) = JournalføringshendelseFraKafka(
-        hendelsesId = "hendelseId",
-        versjon = 1,
-        hendelsesType = hendelsesType,
-        journalpostId = "12345",
-        journalpostStatus = "MOTTATT",
-        temaGammelt = null,
-        temaNytt = "IND",
-        mottaksKanal = "NAV_NO",
-        kanalReferanseId = null,
-        behandlingstema = null,
-    )
-
     @Test
-    fun `prosesserer JournalpostMottatt-hendelser for tiltakspenger`() = runTest {
-        val kontekst = TestKontekst()
-        val hendelseRecord = lagMockkJournalfoeringHendelseRecord(
-            hendelsesType = "JournalpostMottatt",
-            temaNytt = "IND",
-        )
+    fun `prosesserer JournalpostMottatt-hendelser for tiltakspenger`() {
+        withMigratedDb { testDataHelper ->
+            runTest {
+                val journalpostId = nesteJournalpostId()
+                val kontekst = TestKontekst(testDataHelper.journalposthendelseRepo)
+                kontekst.køJournalførtJournalpost()
+                val hendelseRecord = lagJournalfoeringHendelseRecord(
+                    hendelsesType = "JournalpostMottatt",
+                    temaNytt = "IND",
+                    journalpostId = journalpostId,
+                )
 
-        coEvery { kontekst.journalposthendelseService.behandleJournalpostHendelse(any()) } returns Unit.right()
+                kontekst.consumer.consume("key", hendelseRecord)
 
-        kontekst.consumer.consume("key", hendelseRecord)
-
-        coVerify { kontekst.journalposthendelseService.behandleJournalpostHendelse(journalføringshendelseFraKafka(hendelsesType = "JournalpostMottatt")) }
+                kontekst.safTransport.mottatteKall.size shouldBe 1
+                kontekst.safTransport.mottatteKall.single().bodyTekst shouldContain journalpostId.toString()
+            }
+        }
     }
 
     @Test
-    fun `prosesserer TemaEndret-hendelser for tiltakspenger`() = runTest {
-        val kontekst = TestKontekst()
-        val hendelseRecord = lagMockkJournalfoeringHendelseRecord(
-            hendelsesType = "TemaEndret",
-            temaNytt = "IND",
-        )
+    fun `prosesserer TemaEndret-hendelser for tiltakspenger`() {
+        withMigratedDb { testDataHelper ->
+            runTest {
+                val journalpostId = nesteJournalpostId()
+                val kontekst = TestKontekst(testDataHelper.journalposthendelseRepo)
+                kontekst.køJournalførtJournalpost()
+                val hendelseRecord = lagJournalfoeringHendelseRecord(
+                    hendelsesType = "TemaEndret",
+                    temaNytt = "IND",
+                    journalpostId = journalpostId,
+                )
 
-        coEvery { kontekst.journalposthendelseService.behandleJournalpostHendelse(any()) } returns Unit.right()
+                kontekst.consumer.consume("key", hendelseRecord)
 
-        kontekst.consumer.consume("key", hendelseRecord)
-
-        coVerify { kontekst.journalposthendelseService.behandleJournalpostHendelse(journalføringshendelseFraKafka(hendelsesType = "TemaEndret")) }
+                kontekst.safTransport.mottatteKall.size shouldBe 1
+                kontekst.safTransport.mottatteKall.single().bodyTekst shouldContain journalpostId.toString()
+            }
+        }
     }
 
     @Test
     fun `kaster nar behandlingen feiler, slik at hendelsen forsokes pa nytt`() = runTest {
         val kontekst = TestKontekst()
-        val hendelseRecord = lagMockkJournalfoeringHendelseRecord(
+        kontekst.safTransport.leggIKøJson("""{"data": {"journalpost": null}, "errors": null}""")
+        val hendelseRecord = lagJournalfoeringHendelseRecord(
             hendelsesType = "JournalpostMottatt",
             temaNytt = "IND",
         )
-
-        coEvery { kontekst.journalposthendelseService.behandleJournalpostHendelse(any()) } returns JournalposthendelseIkkeBehandlet.left()
 
         shouldThrow<IllegalStateException> {
             kontekst.consumer.consume("key", hendelseRecord)
@@ -97,7 +156,7 @@ class JournalposthendelseConsumerTest {
         val consumerUtenBroker = JournalposthendelseConsumer(
             topic = "test-topic-run-stop",
             avroKafkaConfig = lokalAvroKafkaConfig,
-            journalposthendelseService = mockk<JournalposthendelseService>(),
+            journalposthendelseService = TestKontekst().journalposthendelseService,
             clock = fixedClock,
             meterRegistry = SimpleMeterRegistry(),
         )
@@ -114,7 +173,7 @@ class JournalposthendelseConsumerTest {
         shouldNotThrowAny {
             JournalposthendelseConsumer(
                 topic = "test-topic-default-config",
-                journalposthendelseService = mockk<JournalposthendelseService>(),
+                journalposthendelseService = TestKontekst().journalposthendelseService,
                 clock = fixedClock,
                 meterRegistry = SimpleMeterRegistry(),
             )
@@ -125,46 +184,44 @@ class JournalposthendelseConsumerTest {
     @ValueSource(strings = ["EndeligJournalført", "JournalpostUtgått"])
     fun `prosesserer ikke andre typer hendelser`(hendelsesType: String) = runTest {
         val kontekst = TestKontekst()
-        val hendelseRecord = lagMockkJournalfoeringHendelseRecord(
+        val hendelseRecord = lagJournalfoeringHendelseRecord(
             hendelsesType = hendelsesType,
             temaNytt = "IND",
         )
 
         kontekst.consumer.consume("key", hendelseRecord)
 
-        coVerify(exactly = 0) { kontekst.journalposthendelseService.behandleJournalpostHendelse(any()) }
+        kontekst.safTransport.mottatteKall.size shouldBe 0
     }
 
     @ParameterizedTest
     @ValueSource(strings = ["AAP", "DAG", "SYM"])
     fun `prosesserer ikke andre temaer enn tiltakspenger`(temaNytt: String) = runTest {
         val kontekst = TestKontekst()
-        val hendelseRecord = lagMockkJournalfoeringHendelseRecord(
+        val hendelseRecord = lagJournalfoeringHendelseRecord(
             hendelsesType = "JournalpostMottatt",
             temaNytt = temaNytt,
         )
 
         kontekst.consumer.consume("key", hendelseRecord)
 
-        coVerify(exactly = 0) { kontekst.journalposthendelseService.behandleJournalpostHendelse(any()) }
+        kontekst.safTransport.mottatteKall.size shouldBe 0
     }
 
-    fun lagMockkJournalfoeringHendelseRecord(
+    private fun lagJournalfoeringHendelseRecord(
         hendelsesType: String,
         temaNytt: String,
-    ): JournalfoeringHendelseRecord {
-        val hendelseRecord = mockk<JournalfoeringHendelseRecord>(relaxed = true)
-        every { hendelseRecord.hendelsesType } returns hendelsesType
-        every { hendelseRecord.temaNytt } returns temaNytt
-        every { hendelseRecord.journalpostId } returns (12345L)
-        every { hendelseRecord.mottaksKanal } returns ("NAV_NO")
-        every { hendelseRecord.hendelsesId } returns ("hendelseId")
-        every { hendelseRecord.versjon } returns (1)
-        every { hendelseRecord.temaGammelt } returns (null)
-        every { hendelseRecord.kanalReferanseId } returns (null)
-        every { hendelseRecord.behandlingstema } returns (null)
-        every { hendelseRecord.journalpostStatus } returns ("MOTTATT")
-
-        return hendelseRecord
-    }
+        journalpostId: JournalpostId = nesteJournalpostId(),
+    ): JournalfoeringHendelseRecord = JournalfoeringHendelseRecord(
+        "hendelseId",
+        1,
+        hendelsesType,
+        journalpostId.toString().toLong(),
+        "MOTTATT",
+        "",
+        temaNytt,
+        "NAV_NO",
+        "",
+        "",
+    )
 }

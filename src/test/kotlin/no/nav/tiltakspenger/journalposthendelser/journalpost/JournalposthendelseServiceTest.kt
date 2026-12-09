@@ -1,89 +1,165 @@
 package no.nav.tiltakspenger.journalposthendelser.journalpost
 
 import arrow.core.left
-import arrow.core.right
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
-import io.mockk.coEvery
-import io.mockk.coVerify
-import io.mockk.mockk
+import io.kotest.matchers.string.shouldContain
 import kotlinx.coroutines.test.runTest
 import no.nav.tiltakspenger.journalposthendelser.journalpost.domene.Brevkode
-import no.nav.tiltakspenger.journalposthendelser.journalpost.domene.JournalpostMetadata
 import no.nav.tiltakspenger.journalposthendelser.journalpost.domene.JournalposthendelseIkkeBehandlet
 import no.nav.tiltakspenger.journalposthendelser.journalpost.http.dokarkiv.DokarkivClient
+import no.nav.tiltakspenger.journalposthendelser.journalpost.http.dokarkiv.OppdaterJournalpostRequest
 import no.nav.tiltakspenger.journalposthendelser.journalpost.http.oppgave.FinnOppgaveResponse
 import no.nav.tiltakspenger.journalposthendelser.journalpost.http.oppgave.OppgaveClient
 import no.nav.tiltakspenger.journalposthendelser.journalpost.http.oppgave.OppgaveResponse
 import no.nav.tiltakspenger.journalposthendelser.journalpost.http.oppgave.OppgaveType
-import no.nav.tiltakspenger.journalposthendelser.journalpost.http.pdl.KanIkkeHenteIdent
+import no.nav.tiltakspenger.journalposthendelser.journalpost.http.oppgave.OpprettOppgaveRequest
 import no.nav.tiltakspenger.journalposthendelser.journalpost.http.pdl.PdlClient
-import no.nav.tiltakspenger.journalposthendelser.journalpost.http.saf.Bruker
 import no.nav.tiltakspenger.journalposthendelser.journalpost.http.saf.BrukerIdType
-import no.nav.tiltakspenger.journalposthendelser.journalpost.http.saf.KanIkkeHenteJournalpost
 import no.nav.tiltakspenger.journalposthendelser.journalpost.http.saf.SafJournalpostClient
+import no.nav.tiltakspenger.journalposthendelser.journalpost.http.saksbehandlingapi.FnrDTO
 import no.nav.tiltakspenger.journalposthendelser.journalpost.http.saksbehandlingapi.SaksbehandlingApiClient
+import no.nav.tiltakspenger.journalposthendelser.journalpost.http.saksbehandlingapi.SaksnummerResponse
 import no.nav.tiltakspenger.journalposthendelser.journalpost.kafka.JournalføringshendelseFraKafka
 import no.nav.tiltakspenger.journalposthendelser.journalpost.repository.JournalposthendelseDB
 import no.nav.tiltakspenger.journalposthendelser.journalpost.repository.JournalposthendelseRepo
 import no.nav.tiltakspenger.journalposthendelser.testutils.fnrGenerator
+import no.nav.tiltakspenger.journalposthendelser.testutils.nesteJournalpostId
 import no.nav.tiltakspenger.journalposthendelser.testutils.shouldBeCloseTo
-import no.nav.tiltakspenger.journalposthendelser.testutils.tomHttpKlientMetadata
+import no.nav.tiltakspenger.journalposthendelser.testutils.testTokenProvider
 import no.nav.tiltakspenger.journalposthendelser.testutils.withMigratedDb
-import no.nav.tiltakspenger.libs.common.JournalpostId
 import no.nav.tiltakspenger.libs.common.TikkendeKlokke
+import no.nav.tiltakspenger.libs.common.fixedClock
 import no.nav.tiltakspenger.libs.common.nå
-import no.nav.tiltakspenger.libs.httpklient.HttpKlientError
+import no.nav.tiltakspenger.libs.httpklient.infra.transport.FakeHttpTransport
+import no.nav.tiltakspenger.libs.json.objectMapper
 import org.junit.jupiter.api.Test
+import tools.jackson.module.kotlin.readValue
 import java.time.Clock
 import java.time.LocalDateTime
 
-// TODO jah: HTTP-klientene mockes her.
-// Kunne vært ekte e2e ved å bruke reelle klienter med FakeHttpTransport (som klienttestene gjør), så hele flyten dekkes uten mockk.
 class JournalposthendelseServiceTest {
-    private val journalpostId = JournalpostId("4567")
-    private val fnr = fnrGenerator.generer().verdi
     private val saksnummer = "34567"
     private val oppgaveId = 9876
     private val tittel = "Klage på tiltakspenger"
 
     private inner class TestKontekst {
-        val safJournalpostClient = mockk<SafJournalpostClient>()
-        val pdlClient = mockk<PdlClient>()
-        val saksbehandlingApiClient = mockk<SaksbehandlingApiClient>()
-        val dokarkivClient = mockk<DokarkivClient>(relaxed = true)
-        val oppgaveClient = mockk<OppgaveClient>()
+        val journalpostId = nesteJournalpostId()
+        val fnr = fnrGenerator.generer().verdi
         val clock: Clock = TikkendeKlokke()
+        val safTransport = FakeHttpTransport()
+        val pdlTransport = FakeHttpTransport()
+        val saksbehandlingTransport = FakeHttpTransport()
+        val dokarkivTransport = FakeHttpTransport()
+        val oppgaveTransport = FakeHttpTransport()
 
-        init {
-            coEvery { pdlClient.hentGjeldendeIdent(any()) } returns fnr.right()
-            coEvery { saksbehandlingApiClient.hentEllerOpprettSaksnummer(any(), any()) } returns saksnummer.right()
-            coEvery { oppgaveClient.finnOppgaver(any(), any(), any()) } returns FinnOppgaveResponse(
-                antallTreffTotalt = 0,
-                oppgaver = emptyList(),
-            ).right()
-            coEvery { oppgaveClient.opprettOppgave(any(), any()) } returns oppgaveId.right()
-            coEvery { dokarkivClient.knyttSakTilJournalpost(any(), any(), any(), any()) } returns Unit.right()
-            coEvery { dokarkivClient.ferdigstillJournalpost(any()) } returns Unit.right()
-        }
+        val safJournalpostClient = SafJournalpostClient("http://saf", fixedClock, testTokenProvider, transport = safTransport)
+        val pdlClient = PdlClient("http://pdl", fixedClock, testTokenProvider, transport = pdlTransport)
+        val saksbehandlingApiClient = SaksbehandlingApiClient("http://saksbehandling-api", fixedClock, testTokenProvider, transport = saksbehandlingTransport)
+        val dokarkivClient = DokarkivClient("http://dokarkiv", fixedClock, testTokenProvider, transport = dokarkivTransport)
+        val oppgaveClient = OppgaveClient("http://oppgave", fixedClock, testTokenProvider, transport = oppgaveTransport)
 
-        fun getJournalpostMetadata(
-            journalpostId: JournalpostId = this@JournalposthendelseServiceTest.journalpostId,
+        fun køSafJournalpost(
             brukerId: String? = fnr,
             brukerIdType: BrukerIdType? = BrukerIdType.FNR,
             erJournalfort: Boolean = false,
             brevkode: Brevkode? = Brevkode.SØKNAD,
             datoOpprettet: LocalDateTime? = nå(clock).minusMinutes(2),
-        ) = JournalpostMetadata(
-            journalpostId = journalpostId,
-            bruker = Bruker(
-                id = brukerId,
-                type = brukerIdType,
-            ),
-            erJournalfort = erJournalfort,
-            datoOpprettet = datoOpprettet,
-            brevkode = brevkode?.brevkode,
-            tittel = tittel,
+        ) {
+            val brukerJson = """{"id": ${brukerId?.let { "\"$it\"" } ?: "null"}, "type": ${brukerIdType?.let { "\"${it.name}\"" } ?: "null"}}"""
+            val dokumenterJson = brevkode?.let {
+                """[{"brevkode": "${it.brevkode}", "dokumentInfoId": "1", "tittel": "$tittel", "dokumentvarianter": [{"variantformat": "ARKIV"}]}]"""
+            } ?: "[]"
+            val datoJson = datoOpprettet?.let { "\"$it\"" } ?: "null"
+            val status = if (erJournalfort) "JOURNALFOERT" else "MOTTATT"
+            safTransport.leggIKøJson(
+                """
+                {
+                  "data": {
+                    "journalpost": {
+                      "avsenderMottaker": null,
+                      "bruker": $brukerJson,
+                      "datoOpprettet": $datoJson,
+                      "dokumenter": $dokumenterJson,
+                      "journalposttype": "I",
+                      "journalstatus": "$status",
+                      "kanal": null,
+                      "kanalnavn": null,
+                      "opprettetAvNavn": null,
+                      "sak": null,
+                      "skjerming": null,
+                      "tema": "IND",
+                      "temanavn": null,
+                      "tittel": "$tittel"
+                    }
+                  },
+                  "errors": null
+                }
+                """.trimIndent(),
+            )
+        }
+
+        fun køPdlIdent(ident: String = fnr) {
+            pdlTransport.leggIKøJson(
+                """
+                {
+                  "data": {
+                    "hentIdenter": {
+                      "identer": [
+                        {"gruppe": "FOLKEREGISTERIDENT", "ident": "$ident"}
+                      ]
+                    }
+                  },
+                  "errors": null
+                }
+                """.trimIndent(),
+            )
+        }
+
+        fun køSaksnummer(saksnummer: String = this@JournalposthendelseServiceTest.saksnummer) {
+            saksbehandlingTransport.leggIKøJson(SaksnummerResponse(saksnummer))
+        }
+
+        fun køDokarkivOk() {
+            dokarkivTransport.leggIKøTomRespons(200)
+        }
+
+        fun køIngenÅpneOppgaver() {
+            oppgaveTransport.leggIKøJson(FinnOppgaveResponse(antallTreffTotalt = 0, oppgaver = emptyList()))
+        }
+
+        fun køÅpenOppgave(id: Int = oppgaveId) {
+            oppgaveTransport.leggIKøJson(FinnOppgaveResponse(antallTreffTotalt = 1, oppgaver = listOf(OppgaveResponse(id))))
+        }
+
+        fun køOpprettOppgave(id: Int = oppgaveId) {
+            oppgaveTransport.leggIKøJson(OppgaveResponse(id), statusCode = 201)
+        }
+
+        fun opprettOppgaveKall(): List<OpprettOppgaveRequest> = oppgaveTransport.mottatteKall
+            .filter { it.metode == "POST" }
+            .map { objectMapper.readValue<OpprettOppgaveRequest>(it.bodyTekst) }
+
+        fun knyttSakKall(): List<OppdaterJournalpostRequest> = dokarkivTransport.mottatteKall
+            .filter { it.metode == "PUT" }
+            .map { objectMapper.readValue<OppdaterJournalpostRequest>(it.bodyTekst) }
+
+        fun ferdigstillKall() = dokarkivTransport.mottatteKall
+            .filter { it.metode == "PATCH" }
+
+        fun journalføringshendelseFraKafka(
+            journalpostStatus: String = "MOTTATT",
+        ) = JournalføringshendelseFraKafka(
+            hendelsesId = "hendelseId",
+            versjon = 1,
+            hendelsesType = "JournalpostMottatt",
+            journalpostId = journalpostId.toString(),
+            journalpostStatus = journalpostStatus,
+            temaGammelt = null,
+            temaNytt = "IND",
+            mottaksKanal = "NAV_NO",
+            kanalReferanseId = null,
+            behandlingstema = null,
         )
 
         fun getJournalposthendelseService(journalposthendelseRepo: JournalposthendelseRepo) =
@@ -108,27 +184,11 @@ class JournalposthendelseServiceTest {
 
     private fun medKontekst(block: TestKontekst.() -> Unit) = TestKontekst().block()
 
-    fun journalføringshendelseFraKafka(
-        journalpostStatus: String = "MOTTATT",
-    ) = JournalføringshendelseFraKafka(
-        hendelsesId = "hendelseId",
-        versjon = 1,
-        hendelsesType = "JournalpostMottatt",
-        journalpostId = journalpostId.toString(),
-        journalpostStatus = journalpostStatus,
-        temaGammelt = null,
-        temaNytt = "IND",
-        mottaksKanal = "NAV_NO",
-        kanalReferanseId = null,
-        behandlingstema = null,
-    )
-
     @Test
     fun `behandleJournalpostHendelse - saf-klient feiler - returnerer JournalposthendelseIkkeBehandlet`() = medKontekst {
-        withMigratedDb(runIsolated = true) { testDataHelper ->
+        withMigratedDb { testDataHelper ->
             runTest {
-                coEvery { safJournalpostClient.getJournalpostMetadata(any()) } returns
-                    KanIkkeHenteJournalpost.UfullstendigJournalpost(tomHttpKlientMetadata()).left()
+                safTransport.leggIKøJson("""{"data": {"journalpost": null}, "errors": null}""")
                 val journalposthendelseRepo = testDataHelper.journalposthendelseRepo
                 val journalposthendelseService = getJournalposthendelseService(journalposthendelseRepo)
 
@@ -141,10 +201,9 @@ class JournalposthendelseServiceTest {
 
     @Test
     fun `behandleJournalpostHendelse - saf-kallet feiler - returnerer JournalposthendelseIkkeBehandlet`() = medKontekst {
-        withMigratedDb(runIsolated = true) { testDataHelper ->
+        withMigratedDb { testDataHelper ->
             runTest {
-                coEvery { safJournalpostClient.getJournalpostMetadata(any()) } returns
-                    KanIkkeHenteJournalpost.KallFeilet(uventetStatus()).left()
+                safTransport.leggIKøStatusForAlleForsøk(500, body = "{}")
                 val journalposthendelseService = getJournalposthendelseService(testDataHelper.journalposthendelseRepo)
 
                 journalposthendelseService.behandleJournalpostHendelse(
@@ -156,13 +215,23 @@ class JournalposthendelseServiceTest {
 
     @Test
     fun `behandleJournalpostHendelse - saf svarer med graphql-feil - returnerer JournalposthendelseIkkeBehandlet`() = medKontekst {
-        withMigratedDb(runIsolated = true) { testDataHelper ->
+        withMigratedDb { testDataHelper ->
             runTest {
-                coEvery { safJournalpostClient.getJournalpostMetadata(any()) } returns
-                    KanIkkeHenteJournalpost.GraphQLFeil(
-                        feilkoder = listOf("server_error"),
-                        httpKlientMetadata = tomHttpKlientMetadata(),
-                    ).left()
+                safTransport.leggIKøJson(
+                    """
+                    {
+                      "data": null,
+                      "errors": [
+                        {
+                          "message": "Serverfeil",
+                          "locations": null,
+                          "path": null,
+                          "extensions": {"code": "server_error", "classification": null}
+                        }
+                      ]
+                    }
+                    """.trimIndent(),
+                )
                 val journalposthendelseService = getJournalposthendelseService(testDataHelper.journalposthendelseRepo)
 
                 journalposthendelseService.behandleJournalpostHendelse(
@@ -174,51 +243,65 @@ class JournalposthendelseServiceTest {
 
     @Test
     fun `behandleJournalpostHendelse - pdl-kallet feiler - returnerer JournalposthendelseIkkeBehandlet`() = medKontekst {
-        withMigratedDb(runIsolated = true) { testDataHelper ->
+        withMigratedDb { testDataHelper ->
             runTest {
-                coEvery { safJournalpostClient.getJournalpostMetadata(any()) } returns getJournalpostMetadata().right()
-                coEvery { pdlClient.hentGjeldendeIdent(any()) } returns
-                    KanIkkeHenteIdent.KallFeilet(uventetStatus()).left()
+                køSafJournalpost()
+                køIngenÅpneOppgaver()
+                pdlTransport.leggIKøStatusForAlleForsøk(500, body = "{}")
                 val journalposthendelseService = getJournalposthendelseService(testDataHelper.journalposthendelseRepo)
 
                 journalposthendelseService.behandleJournalpostHendelse(
                     journalføringshendelseFraKafka(),
                 ) shouldBe JournalposthendelseIkkeBehandlet.left()
 
-                coVerify(exactly = 0) { oppgaveClient.opprettOppgave(any(), any()) }
+                opprettOppgaveKall().size shouldBe 0
             }
         }
     }
 
     @Test
     fun `behandleJournalpostHendelse - pdl svarer med graphql-feil - returnerer JournalposthendelseIkkeBehandlet`() = medKontekst {
-        withMigratedDb(runIsolated = true) { testDataHelper ->
+        withMigratedDb { testDataHelper ->
             runTest {
-                coEvery { safJournalpostClient.getJournalpostMetadata(any()) } returns getJournalpostMetadata().right()
-                coEvery { pdlClient.hentGjeldendeIdent(any()) } returns
-                    KanIkkeHenteIdent.GraphQLFeil(
-                        feilkoder = listOf("server_error"),
-                        httpKlientMetadata = tomHttpKlientMetadata(),
-                    ).left()
+                køSafJournalpost()
+                køIngenÅpneOppgaver()
+                pdlTransport.leggIKøJson(
+                    """
+                    {
+                      "data": null,
+                      "errors": [
+                        {
+                          "message": "Serverfeil",
+                          "locations": null,
+                          "path": null,
+                          "extensions": {"code": "server_error", "classification": null}
+                        }
+                      ]
+                    }
+                    """.trimIndent(),
+                )
                 val journalposthendelseService = getJournalposthendelseService(testDataHelper.journalposthendelseRepo)
 
                 journalposthendelseService.behandleJournalpostHendelse(
                     journalføringshendelseFraKafka(),
                 ) shouldBe JournalposthendelseIkkeBehandlet.left()
 
-                coVerify(exactly = 0) { oppgaveClient.opprettOppgave(any(), any()) }
+                opprettOppgaveKall().size shouldBe 0
             }
         }
     }
 
     @Test
     fun `behandleJournalpostHendelse - mangler datoOpprettet og brevkode - behandler og oppretter journalforingsoppgave`() = medKontekst {
-        withMigratedDb(runIsolated = true) { testDataHelper ->
+        withMigratedDb { testDataHelper ->
             runTest {
-                coEvery { safJournalpostClient.getJournalpostMetadata(any()) } returns getJournalpostMetadata(
-                    brevkode = null,
-                    datoOpprettet = null,
-                ).right()
+                køSafJournalpost(brevkode = null, datoOpprettet = null)
+                køIngenÅpneOppgaver()
+                køPdlIdent()
+                køSaksnummer()
+                køDokarkivOk()
+                køIngenÅpneOppgaver()
+                køOpprettOppgave()
                 val journalposthendelseRepo = testDataHelper.journalposthendelseRepo
                 val journalposthendelseService = getJournalposthendelseService(journalposthendelseRepo)
 
@@ -229,18 +312,24 @@ class JournalposthendelseServiceTest {
                 journalposthendelseFraDB?.brevkode shouldBe null
                 journalposthendelseFraDB?.oppgavetype shouldBe OppgaveType.JOURNALFORING
 
-                coVerify(exactly = 1) { oppgaveClient.opprettOppgave(match { it.oppgavetype == OppgaveType.JOURNALFORING.kode && it.personident == fnr }, any()) }
+                val request = opprettOppgaveKall().single()
+                request.oppgavetype shouldBe OppgaveType.JOURNALFORING.kode
+                request.personident shouldBe fnr
             }
         }
     }
 
     @Test
     fun `behandleJournalpostHendelse - meldekort - behandler og oppretter journalforingsoppgave`() = medKontekst {
-        withMigratedDb(runIsolated = true) { testDataHelper ->
+        withMigratedDb { testDataHelper ->
             runTest {
-                coEvery { safJournalpostClient.getJournalpostMetadata(any()) } returns getJournalpostMetadata(
-                    brevkode = Brevkode.MELDEKORT,
-                ).right()
+                køSafJournalpost(brevkode = Brevkode.MELDEKORT)
+                køIngenÅpneOppgaver()
+                køPdlIdent()
+                køSaksnummer()
+                køDokarkivOk()
+                køIngenÅpneOppgaver()
+                køOpprettOppgave()
                 val journalposthendelseRepo = testDataHelper.journalposthendelseRepo
                 val journalposthendelseService = getJournalposthendelseService(journalposthendelseRepo)
 
@@ -251,18 +340,19 @@ class JournalposthendelseServiceTest {
                 journalposthendelseFraDB?.brevkode shouldBe Brevkode.MELDEKORT.brevkode
                 journalposthendelseFraDB?.oppgavetype shouldBe OppgaveType.JOURNALFORING
 
-                coVerify(exactly = 1) { oppgaveClient.opprettOppgave(match { it.oppgavetype == OppgaveType.JOURNALFORING.kode && it.personident == fnr }, any()) }
+                val request = opprettOppgaveKall().single()
+                request.oppgavetype shouldBe OppgaveType.JOURNALFORING.kode
+                request.personident shouldBe fnr
             }
         }
     }
 
     @Test
     fun `behandleJournalpostHendelse - journalpost er journalfort, ingen oppgave, finnes ikke i db - ignorerer journalposthendelse`() = medKontekst {
-        withMigratedDb(runIsolated = true) { testDataHelper ->
+        withMigratedDb { testDataHelper ->
             runTest {
-                coEvery { safJournalpostClient.getJournalpostMetadata(any()) } returns getJournalpostMetadata(
-                    erJournalfort = true,
-                ).right()
+                køSafJournalpost(erJournalfort = true)
+                køIngenÅpneOppgaver()
                 val journalposthendelseRepo = testDataHelper.journalposthendelseRepo
                 val journalposthendelseService = getJournalposthendelseService(journalposthendelseRepo)
 
@@ -274,22 +364,20 @@ class JournalposthendelseServiceTest {
 
                 journalposthendelseRepo.hent(journalpostId) shouldBe null
 
-                coVerify(exactly = 0) { pdlClient.hentGjeldendeIdent(any()) }
-                coVerify(exactly = 0) { saksbehandlingApiClient.hentEllerOpprettSaksnummer(any(), any()) }
-                coVerify(exactly = 0) { dokarkivClient.knyttSakTilJournalpost(any(), any(), any(), any()) }
-                coVerify(exactly = 0) { dokarkivClient.ferdigstillJournalpost(any()) }
-                coVerify(exactly = 0) { oppgaveClient.opprettOppgave(any(), any()) }
+                pdlTransport.mottatteKall.size shouldBe 0
+                saksbehandlingTransport.mottatteKall.size shouldBe 0
+                dokarkivTransport.mottatteKall.size shouldBe 0
+                opprettOppgaveKall().size shouldBe 0
             }
         }
     }
 
     @Test
     fun `behandleJournalpostHendelse - journalpost er journalfort, ingen oppgave, ferdig behandlet i db - ignorerer journalposthendelse`() = medKontekst {
-        withMigratedDb(runIsolated = true) { testDataHelper ->
+        withMigratedDb { testDataHelper ->
             runTest {
-                coEvery { safJournalpostClient.getJournalpostMetadata(any()) } returns getJournalpostMetadata(
-                    erJournalfort = true,
-                ).right()
+                køSafJournalpost(erJournalfort = true)
+                køIngenÅpneOppgaver()
                 val journalposthendelseRepo = testDataHelper.journalposthendelseRepo
                 val journalposthendelseService = getJournalposthendelseService(journalposthendelseRepo)
                 val journalposthendelseDB = JournalposthendelseDB(
@@ -317,24 +405,20 @@ class JournalposthendelseServiceTest {
                 journalposthendelseFraDB shouldNotBe null
                 journalposthendelseFraDB?.sistEndret shouldBeCloseTo journalposthendelseDB.sistEndret
 
-                coVerify(exactly = 0) { pdlClient.hentGjeldendeIdent(any()) }
-                coVerify(exactly = 0) { saksbehandlingApiClient.hentEllerOpprettSaksnummer(any(), any()) }
-                coVerify(exactly = 0) { dokarkivClient.knyttSakTilJournalpost(any(), any(), any(), any()) }
-                coVerify(exactly = 0) { dokarkivClient.ferdigstillJournalpost(any()) }
-                coVerify(exactly = 0) { oppgaveClient.opprettOppgave(any(), any()) }
+                pdlTransport.mottatteKall.size shouldBe 0
+                saksbehandlingTransport.mottatteKall.size shouldBe 0
+                dokarkivTransport.mottatteKall.size shouldBe 0
+                opprettOppgaveKall().size shouldBe 0
             }
         }
     }
 
     @Test
     fun `behandleJournalpostHendelse - journalpost er ikke journalfort, har oppgave, finnes ikke i db - ignorerer journalposthendelse`() = medKontekst {
-        withMigratedDb(runIsolated = true) { testDataHelper ->
+        withMigratedDb { testDataHelper ->
             runTest {
-                coEvery { safJournalpostClient.getJournalpostMetadata(any()) } returns getJournalpostMetadata().right()
-                coEvery { oppgaveClient.finnOppgaver(any(), any(), any()) } returns FinnOppgaveResponse(
-                    antallTreffTotalt = 1,
-                    oppgaver = listOf(OppgaveResponse(oppgaveId)),
-                ).right()
+                køSafJournalpost()
+                køÅpenOppgave()
                 val journalposthendelseRepo = testDataHelper.journalposthendelseRepo
                 val journalposthendelseService = getJournalposthendelseService(journalposthendelseRepo)
 
@@ -342,22 +426,23 @@ class JournalposthendelseServiceTest {
 
                 journalposthendelseRepo.hent(journalpostId) shouldBe null
 
-                coVerify(exactly = 0) { pdlClient.hentGjeldendeIdent(any()) }
-                coVerify(exactly = 0) { saksbehandlingApiClient.hentEllerOpprettSaksnummer(any(), any()) }
-                coVerify(exactly = 0) { dokarkivClient.knyttSakTilJournalpost(any(), any(), any(), any()) }
-                coVerify(exactly = 0) { dokarkivClient.ferdigstillJournalpost(any()) }
-                coVerify(exactly = 0) { oppgaveClient.opprettOppgave(any(), any()) }
+                pdlTransport.mottatteKall.size shouldBe 0
+                saksbehandlingTransport.mottatteKall.size shouldBe 0
+                dokarkivTransport.mottatteKall.size shouldBe 0
+                opprettOppgaveKall().size shouldBe 0
             }
         }
     }
 
     @Test
     fun `behandleJournalpostHendelse - journalpost er journalfort, ingen oppgave og ikke ferdig behandlet i db - behandler journalposthendelse`() = medKontekst {
-        withMigratedDb(runIsolated = true) { testDataHelper ->
+        withMigratedDb { testDataHelper ->
             runTest {
-                coEvery { safJournalpostClient.getJournalpostMetadata(any()) } returns getJournalpostMetadata(
-                    erJournalfort = true,
-                ).right()
+                køSafJournalpost(erJournalfort = true)
+                køIngenÅpneOppgaver()
+                køPdlIdent()
+                køIngenÅpneOppgaver()
+                køOpprettOppgave()
                 val journalposthendelseRepo = testDataHelper.journalposthendelseRepo
                 val journalposthendelseService = getJournalposthendelseService(journalposthendelseRepo)
                 val journalposthendelseDB = JournalposthendelseDB(
@@ -381,20 +466,26 @@ class JournalposthendelseServiceTest {
                 journalposthendelseFraDB?.oppgaveOpprettetTidspunkt shouldBeCloseTo nå(clock)
                 journalposthendelseFraDB?.sistEndret shouldBeCloseTo nå(clock)
 
-                coVerify(exactly = 1) { pdlClient.hentGjeldendeIdent(fnr) }
-                coVerify(exactly = 0) { saksbehandlingApiClient.hentEllerOpprettSaksnummer(any(), any()) }
-                coVerify(exactly = 0) { dokarkivClient.knyttSakTilJournalpost(any(), any(), any(), any()) }
-                coVerify(exactly = 0) { dokarkivClient.ferdigstillJournalpost(any()) }
-                coVerify(exactly = 1) { oppgaveClient.opprettOppgave(match { it.oppgavetype == OppgaveType.BEHANDLE_SAK.kode && it.personident == fnr }, any()) }
+                pdlTransport.mottatteKall.size shouldBe 1
+                pdlTransport.mottatteKall.single().bodyTekst shouldContain fnr
+                saksbehandlingTransport.mottatteKall.size shouldBe 0
+                dokarkivTransport.mottatteKall.size shouldBe 0
+
+                val request = opprettOppgaveKall().single()
+                request.oppgavetype shouldBe OppgaveType.BEHANDLE_SAK.kode
+                request.personident shouldBe fnr
             }
         }
     }
 
     @Test
     fun `behandleJournalpostHendelse - ikke behandlet, mangler bruker - oppretter fordelingsoppgave`() = medKontekst {
-        withMigratedDb(runIsolated = true) { testDataHelper ->
+        withMigratedDb { testDataHelper ->
             runTest {
-                coEvery { safJournalpostClient.getJournalpostMetadata(any()) } returns getJournalpostMetadata(brukerId = null).right()
+                køSafJournalpost(brukerId = null)
+                køIngenÅpneOppgaver()
+                køIngenÅpneOppgaver()
+                køOpprettOppgave()
                 val journalposthendelseRepo = testDataHelper.journalposthendelseRepo
                 val journalposthendelseService = getJournalposthendelseService(journalposthendelseRepo)
 
@@ -412,25 +503,33 @@ class JournalposthendelseServiceTest {
                 journalposthendelseFraDB?.oppgaveOpprettetTidspunkt shouldBeCloseTo nå(clock)
                 journalposthendelseFraDB?.sistEndret shouldBeCloseTo nå(clock)
 
-                coVerify(exactly = 0) { pdlClient.hentGjeldendeIdent(any()) }
-                coVerify(exactly = 0) { saksbehandlingApiClient.hentEllerOpprettSaksnummer(any(), any()) }
-                coVerify(exactly = 0) { dokarkivClient.knyttSakTilJournalpost(any(), any(), any(), any()) }
-                coVerify(exactly = 0) { dokarkivClient.ferdigstillJournalpost(any()) }
-                coVerify(exactly = 1) { oppgaveClient.opprettOppgave(match { it.oppgavetype == OppgaveType.FORDELING.kode && it.personident == null }, any()) }
+                pdlTransport.mottatteKall.size shouldBe 0
+                saksbehandlingTransport.mottatteKall.size shouldBe 0
+                dokarkivTransport.mottatteKall.size shouldBe 0
+
+                val request = opprettOppgaveKall().single()
+                request.oppgavetype shouldBe OppgaveType.FORDELING.kode
+                request.personident shouldBe null
             }
         }
     }
 
     @Test
     fun `behandleJournalpostHendelse - ikke behandlet, klage - oppretter journalforingsoppgave`() = medKontekst {
-        withMigratedDb(runIsolated = true) { testDataHelper ->
+        withMigratedDb { testDataHelper ->
             runTest {
                 val aktorId = "2345432"
-                coEvery { safJournalpostClient.getJournalpostMetadata(any()) } returns getJournalpostMetadata(
+                køSafJournalpost(
                     brukerId = aktorId,
                     brukerIdType = BrukerIdType.AKTOERID,
                     brevkode = Brevkode.KLAGE,
-                ).right()
+                )
+                køIngenÅpneOppgaver()
+                køPdlIdent()
+                køSaksnummer()
+                køDokarkivOk()
+                køIngenÅpneOppgaver()
+                køOpprettOppgave()
                 val journalposthendelseRepo = testDataHelper.journalposthendelseRepo
                 val journalposthendelseService = getJournalposthendelseService(journalposthendelseRepo)
 
@@ -448,27 +547,37 @@ class JournalposthendelseServiceTest {
                 journalposthendelseFraDB?.oppgaveOpprettetTidspunkt shouldBeCloseTo nå(clock)
                 journalposthendelseFraDB?.sistEndret shouldBeCloseTo nå(clock)
 
-                coVerify(exactly = 1) { pdlClient.hentGjeldendeIdent(aktorId) }
-                coVerify(exactly = 1) { saksbehandlingApiClient.hentEllerOpprettSaksnummer(fnr, any()) }
-                coVerify(exactly = 1) {
-                    dokarkivClient.knyttSakTilJournalpost(
-                        journalpostId,
-                        saksnummer,
-                        fnr,
-                        false,
-                    )
-                }
-                coVerify(exactly = 0) { dokarkivClient.ferdigstillJournalpost(any()) }
-                coVerify(exactly = 1) { oppgaveClient.opprettOppgave(match { it.oppgavetype == OppgaveType.JOURNALFORING.kode && it.personident == fnr && it.beskrivelse == tittel }, any()) }
+                pdlTransport.mottatteKall.size shouldBe 1
+                pdlTransport.mottatteKall.single().bodyTekst shouldContain aktorId
+                saksbehandlingTransport.mottatteKall.size shouldBe 1
+                objectMapper.readValue<FnrDTO>(saksbehandlingTransport.mottatteKall.single().bodyTekst).fnr shouldBe fnr
+
+                val oppdaterRequest = knyttSakKall().single()
+                oppdaterRequest.sak.fagsakId shouldBe saksnummer
+                oppdaterRequest.bruker.id shouldBe fnr
+                oppdaterRequest.avsenderMottaker shouldBe null
+                ferdigstillKall().size shouldBe 0
+
+                val request = opprettOppgaveKall().single()
+                request.oppgavetype shouldBe OppgaveType.JOURNALFORING.kode
+                request.personident shouldBe fnr
+                request.beskrivelse shouldBe tittel
             }
         }
     }
 
     @Test
     fun `behandleJournalpostHendelse - ikke behandlet, papirsoknad - journalforer og oppretter behandle sak-oppgave`() = medKontekst {
-        withMigratedDb(runIsolated = true) { testDataHelper ->
+        withMigratedDb { testDataHelper ->
             runTest {
-                coEvery { safJournalpostClient.getJournalpostMetadata(any()) } returns getJournalpostMetadata().right()
+                køSafJournalpost()
+                køIngenÅpneOppgaver()
+                køPdlIdent()
+                køSaksnummer()
+                køDokarkivOk()
+                køDokarkivOk()
+                køIngenÅpneOppgaver()
+                køOpprettOppgave()
                 val journalposthendelseRepo = testDataHelper.journalposthendelseRepo
                 val journalposthendelseService = getJournalposthendelseService(journalposthendelseRepo)
 
@@ -486,25 +595,22 @@ class JournalposthendelseServiceTest {
                 journalposthendelseFraDB?.oppgaveOpprettetTidspunkt shouldBeCloseTo nå(clock)
                 journalposthendelseFraDB?.sistEndret shouldBeCloseTo nå(clock)
 
-                coVerify(exactly = 1) { pdlClient.hentGjeldendeIdent(fnr) }
-                coVerify(exactly = 1) { saksbehandlingApiClient.hentEllerOpprettSaksnummer(fnr, any()) }
-                coVerify(exactly = 1) {
-                    dokarkivClient.knyttSakTilJournalpost(
-                        journalpostId,
-                        saksnummer,
-                        fnr,
-                        true,
-                    )
-                }
-                coVerify(exactly = 1) { dokarkivClient.ferdigstillJournalpost(journalpostId) }
-                coVerify(exactly = 1) { oppgaveClient.opprettOppgave(match { it.oppgavetype == OppgaveType.BEHANDLE_SAK.kode && it.personident == fnr }, any()) }
+                pdlTransport.mottatteKall.size shouldBe 1
+                pdlTransport.mottatteKall.single().bodyTekst shouldContain fnr
+                saksbehandlingTransport.mottatteKall.size shouldBe 1
+                objectMapper.readValue<FnrDTO>(saksbehandlingTransport.mottatteKall.single().bodyTekst).fnr shouldBe fnr
+
+                val oppdaterRequest = knyttSakKall().single()
+                oppdaterRequest.sak.fagsakId shouldBe saksnummer
+                oppdaterRequest.bruker.id shouldBe fnr
+                oppdaterRequest.avsenderMottaker?.id shouldBe fnr
+                ferdigstillKall().size shouldBe 1
+                ferdigstillKall().single().uri.path shouldBe "/rest/journalpostapi/v1/journalpost/$journalpostId/ferdigstill"
+
+                val request = opprettOppgaveKall().single()
+                request.oppgavetype shouldBe OppgaveType.BEHANDLE_SAK.kode
+                request.personident shouldBe fnr
             }
         }
     }
-
-    private fun uventetStatus() = HttpKlientError.UventetStatus(
-        statusCode = 500,
-        body = "{}",
-        metadata = tomHttpKlientMetadata(500),
-    )
 }

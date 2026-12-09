@@ -1,65 +1,84 @@
 package no.nav.tiltakspenger.journalposthendelser.journalpost
 
 import arrow.core.left
-import arrow.core.right
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
-import io.mockk.coEvery
-import io.mockk.coVerify
-import io.mockk.mockk
 import kotlinx.coroutines.test.runTest
 import no.nav.tiltakspenger.journalposthendelser.journalpost.domene.Brevkode
 import no.nav.tiltakspenger.journalposthendelser.journalpost.domene.JournalposthendelseIkkeBehandlet
 import no.nav.tiltakspenger.journalposthendelser.journalpost.http.dokarkiv.DokarkivClient
+import no.nav.tiltakspenger.journalposthendelser.journalpost.http.dokarkiv.OppdaterJournalpostRequest
+import no.nav.tiltakspenger.journalposthendelser.journalpost.http.saksbehandlingapi.FnrDTO
 import no.nav.tiltakspenger.journalposthendelser.journalpost.http.saksbehandlingapi.SaksbehandlingApiClient
+import no.nav.tiltakspenger.journalposthendelser.journalpost.http.saksbehandlingapi.SaksnummerResponse
 import no.nav.tiltakspenger.journalposthendelser.journalpost.repository.JournalposthendelseDB
 import no.nav.tiltakspenger.journalposthendelser.testutils.fnrGenerator
-import no.nav.tiltakspenger.journalposthendelser.testutils.tomHttpKlientMetadata
+import no.nav.tiltakspenger.journalposthendelser.testutils.nesteJournalpostId
+import no.nav.tiltakspenger.journalposthendelser.testutils.testTokenProvider
 import no.nav.tiltakspenger.journalposthendelser.testutils.withMigratedDb
 import no.nav.tiltakspenger.libs.common.CorrelationId
-import no.nav.tiltakspenger.libs.common.JournalpostId
 import no.nav.tiltakspenger.libs.common.TikkendeKlokke
 import no.nav.tiltakspenger.libs.common.getOrFail
 import no.nav.tiltakspenger.libs.common.nå
-import no.nav.tiltakspenger.libs.httpklient.HttpKlientError
+import no.nav.tiltakspenger.libs.httpklient.infra.transport.FakeHttpTransport
+import no.nav.tiltakspenger.libs.json.objectMapper
 import org.junit.jupiter.api.Test
+import tools.jackson.module.kotlin.readValue
 import java.time.Clock
 
-// TODO jah: HTTP-klientene mockes her.
-// Kunne vært ekte e2e ved å bruke reelle klienter med FakeHttpTransport (som klienttestene gjør), så hele flyten dekkes uten mockk.
 class JournalpostServiceTest {
     private val saksnummer = "34567"
 
-    private inner class TestKontekst {
-        val saksbehandlingApiClient = mockk<SaksbehandlingApiClient>()
-        val dokarkivClient = mockk<DokarkivClient>(relaxed = true)
+    private class TestKontekst {
+        val journalpostId = nesteJournalpostId()
+        val fnr = fnrGenerator.generer().verdi
         val clock: Clock = TikkendeKlokke()
+        val saksbehandlingTransport = FakeHttpTransport()
+        val dokarkivTransport = FakeHttpTransport()
+        val saksbehandlingApiClient = SaksbehandlingApiClient(
+            baseUrl = "http://saksbehandling-api",
+            clock = clock,
+            authTokenProvider = testTokenProvider,
+            transport = saksbehandlingTransport,
+        )
+        val dokarkivClient = DokarkivClient(
+            baseUrl = "http://dokarkiv",
+            clock = clock,
+            authTokenProvider = testTokenProvider,
+            transport = dokarkivTransport,
+        )
 
-        init {
-            coEvery { saksbehandlingApiClient.hentEllerOpprettSaksnummer(any(), any()) } returns saksnummer.right()
-            coEvery { dokarkivClient.knyttSakTilJournalpost(any(), any(), any(), any()) } returns Unit.right()
-            coEvery { dokarkivClient.ferdigstillJournalpost(any()) } returns Unit.right()
+        fun køSaksnummer(saksnummer: String) {
+            saksbehandlingTransport.leggIKøJson(SaksnummerResponse(saksnummer))
         }
+
+        fun køDokarkivOk() {
+            dokarkivTransport.leggIKøTomRespons(200)
+        }
+
+        fun knyttSakKall(): List<OppdaterJournalpostRequest> = dokarkivTransport.mottatteKall
+            .filter { it.metode == "PUT" }
+            .map { objectMapper.readValue<OppdaterJournalpostRequest>(it.bodyTekst) }
+
+        fun ferdigstillKall() = dokarkivTransport.mottatteKall
+            .filter { it.metode == "PATCH" }
     }
 
     private fun medKontekst(block: TestKontekst.() -> Unit) = TestKontekst().block()
 
-    private fun uventetStatus() = HttpKlientError.UventetStatus(
-        statusCode = 500,
-        body = "{}",
-        metadata = tomHttpKlientMetadata(500),
-    )
-
     @Test
     fun `oppdaterEllerFerdigstillJournalpost - papirsoknad - oppdaterer og ferdigstiller`() = medKontekst {
-        withMigratedDb(runIsolated = true) { testDataHelper ->
+        withMigratedDb { testDataHelper ->
             runTest {
+                køSaksnummer(saksnummer)
+                køDokarkivOk()
+                køDokarkivOk()
                 val journalposthendelseRepo = testDataHelper.journalposthendelseRepo
                 val journalpostService =
                     JournalpostService(saksbehandlingApiClient, dokarkivClient, journalposthendelseRepo, clock)
                 val journalposthendelseDB = JournalposthendelseDB(
-                    journalpostId = JournalpostId("4567"),
-                    fnr = fnrGenerator.generer().verdi,
+                    journalpostId = journalpostId,
+                    fnr = fnr,
                     brevkode = Brevkode.SØKNAD.brevkode,
                     opprettet = nå(clock),
                     sistEndret = nå(clock),
@@ -82,39 +101,31 @@ class JournalpostServiceTest {
                 journalposthendelseFraDB?.journalpostFerdigstiltTidspunkt shouldNotBe null
                 journalposthendelseFraDB?.oppgaveId shouldBe null
 
-                coVerify(exactly = 1) {
-                    saksbehandlingApiClient.hentEllerOpprettSaksnummer(
-                        journalposthendelseDB.fnr!!,
-                        any(),
-                    )
-                }
-                coVerify(exactly = 1) {
-                    dokarkivClient.knyttSakTilJournalpost(
-                        journalposthendelseDB.journalpostId,
-                        saksnummer,
-                        journalposthendelseDB.fnr!!,
-                        true,
-                    )
-                }
-                coVerify(exactly = 1) {
-                    dokarkivClient.ferdigstillJournalpost(
-                        journalposthendelseDB.journalpostId,
-                    )
-                }
+                saksbehandlingTransport.mottatteKall.size shouldBe 1
+                objectMapper.readValue<FnrDTO>(saksbehandlingTransport.mottatteKall.single().bodyTekst).fnr shouldBe fnr
+
+                val oppdaterRequest = knyttSakKall().single()
+                oppdaterRequest.sak.fagsakId shouldBe saksnummer
+                oppdaterRequest.bruker.id shouldBe fnr
+                oppdaterRequest.avsenderMottaker?.id shouldBe fnr
+
+                ferdigstillKall().size shouldBe 1
+                ferdigstillKall().single().uri.path shouldBe "/rest/journalpostapi/v1/journalpost/$journalpostId/ferdigstill"
             }
         }
     }
 
     @Test
     fun `oppdaterEllerFerdigstillJournalpost - papirsoknad, oppdatert, ikke ferdigstilt - ferdigstiller`() = medKontekst {
-        withMigratedDb(runIsolated = true) { testDataHelper ->
+        withMigratedDb { testDataHelper ->
             runTest {
+                køDokarkivOk()
                 val journalposthendelseRepo = testDataHelper.journalposthendelseRepo
                 val journalpostService =
                     JournalpostService(saksbehandlingApiClient, dokarkivClient, journalposthendelseRepo, clock)
                 val journalposthendelseDB = JournalposthendelseDB(
-                    journalpostId = JournalpostId("4567"),
-                    fnr = fnrGenerator.generer().verdi,
+                    journalpostId = journalpostId,
+                    fnr = fnr,
                     brevkode = Brevkode.SØKNAD.brevkode,
                     saksnummer = saksnummer,
                     journalpostOppdatertTidspunkt = nå(clock),
@@ -139,27 +150,24 @@ class JournalpostServiceTest {
                 journalposthendelseFraDB?.journalpostFerdigstiltTidspunkt shouldNotBe null
                 journalposthendelseFraDB?.oppgaveId shouldBe null
 
-                coVerify(exactly = 0) { saksbehandlingApiClient.hentEllerOpprettSaksnummer(any(), any()) }
-                coVerify(exactly = 0) { dokarkivClient.knyttSakTilJournalpost(any(), any(), any(), any()) }
-                coVerify(exactly = 1) {
-                    dokarkivClient.ferdigstillJournalpost(
-                        journalposthendelseDB.journalpostId,
-                    )
-                }
+                saksbehandlingTransport.mottatteKall.size shouldBe 0
+                knyttSakKall().size shouldBe 0
+                ferdigstillKall().size shouldBe 1
+                ferdigstillKall().single().uri.path shouldBe "/rest/journalpostapi/v1/journalpost/$journalpostId/ferdigstill"
             }
         }
     }
 
     @Test
     fun `oppdaterEllerFerdigstillJournalpost - papirsoknad, ferdigstilt - oppdaterer ingenting`() = medKontekst {
-        withMigratedDb(runIsolated = true) { testDataHelper ->
+        withMigratedDb { testDataHelper ->
             runTest {
                 val journalposthendelseRepo = testDataHelper.journalposthendelseRepo
                 val journalpostService =
                     JournalpostService(saksbehandlingApiClient, dokarkivClient, journalposthendelseRepo, clock)
                 val journalposthendelseDB = JournalposthendelseDB(
-                    journalpostId = JournalpostId("4567"),
-                    fnr = fnrGenerator.generer().verdi,
+                    journalpostId = journalpostId,
+                    fnr = fnr,
                     brevkode = Brevkode.SØKNAD.brevkode,
                     saksnummer = saksnummer,
                     journalpostOppdatertTidspunkt = nå(clock),
@@ -185,27 +193,24 @@ class JournalpostServiceTest {
                 journalposthendelseFraDB?.journalpostFerdigstiltTidspunkt shouldNotBe null
                 journalposthendelseFraDB?.oppgaveId shouldBe null
 
-                coVerify(exactly = 0) { saksbehandlingApiClient.hentEllerOpprettSaksnummer(any(), any()) }
-                coVerify(exactly = 0) { dokarkivClient.knyttSakTilJournalpost(any(), any(), any(), any()) }
-                coVerify(exactly = 0) {
-                    dokarkivClient.ferdigstillJournalpost(
-                        any(),
-                    )
-                }
+                saksbehandlingTransport.mottatteKall.size shouldBe 0
+                dokarkivTransport.mottatteKall.size shouldBe 0
             }
         }
     }
 
     @Test
     fun `oppdaterEllerFerdigstillJournalpost - klage - oppdaterer, ferdigstiller ikke`() = medKontekst {
-        withMigratedDb(runIsolated = true) { testDataHelper ->
+        withMigratedDb { testDataHelper ->
             runTest {
+                køSaksnummer(saksnummer)
+                køDokarkivOk()
                 val journalposthendelseRepo = testDataHelper.journalposthendelseRepo
                 val journalpostService =
                     JournalpostService(saksbehandlingApiClient, dokarkivClient, journalposthendelseRepo, clock)
                 val journalposthendelseDB = JournalposthendelseDB(
-                    journalpostId = JournalpostId("4567"),
-                    fnr = fnrGenerator.generer().verdi,
+                    journalpostId = journalpostId,
+                    fnr = fnr,
                     brevkode = Brevkode.KLAGE.brevkode,
                     opprettet = nå(clock),
                     sistEndret = nå(clock),
@@ -228,40 +233,30 @@ class JournalpostServiceTest {
                 journalposthendelseFraDB?.journalpostFerdigstiltTidspunkt shouldBe null
                 journalposthendelseFraDB?.oppgaveId shouldBe null
 
-                coVerify(exactly = 1) {
-                    saksbehandlingApiClient.hentEllerOpprettSaksnummer(
-                        journalposthendelseDB.fnr!!,
-                        any(),
-                    )
-                }
-                coVerify(exactly = 1) {
-                    dokarkivClient.knyttSakTilJournalpost(
-                        journalposthendelseDB.journalpostId,
-                        saksnummer,
-                        journalposthendelseDB.fnr!!,
-                        false,
-                    )
-                }
-                coVerify(exactly = 0) {
-                    dokarkivClient.ferdigstillJournalpost(
-                        any(),
-                    )
-                }
+                saksbehandlingTransport.mottatteKall.size shouldBe 1
+                objectMapper.readValue<FnrDTO>(saksbehandlingTransport.mottatteKall.single().bodyTekst).fnr shouldBe fnr
+
+                val oppdaterRequest = knyttSakKall().single()
+                oppdaterRequest.sak.fagsakId shouldBe saksnummer
+                oppdaterRequest.bruker.id shouldBe fnr
+                oppdaterRequest.avsenderMottaker shouldBe null
+
+                ferdigstillKall().size shouldBe 0
             }
         }
     }
 
     @Test
     fun `oppdaterEllerFerdigstillJournalpost - henting av saksnummer feiler - returnerer JournalposthendelseIkkeBehandlet`() = medKontekst {
-        withMigratedDb(runIsolated = true) { testDataHelper ->
+        withMigratedDb { testDataHelper ->
             runTest {
-                coEvery { saksbehandlingApiClient.hentEllerOpprettSaksnummer(any(), any()) } returns uventetStatus().left()
+                saksbehandlingTransport.leggIKøStatusForAlleForsøk(500, body = "{}")
                 val journalposthendelseRepo = testDataHelper.journalposthendelseRepo
                 val journalpostService =
                     JournalpostService(saksbehandlingApiClient, dokarkivClient, journalposthendelseRepo, clock)
                 val journalposthendelseDB = JournalposthendelseDB(
-                    journalpostId = JournalpostId("4567"),
-                    fnr = fnrGenerator.generer().verdi,
+                    journalpostId = journalpostId,
+                    fnr = fnr,
                     brevkode = Brevkode.SØKNAD.brevkode,
                     opprettet = nå(clock),
                     sistEndret = nå(clock),
@@ -273,22 +268,23 @@ class JournalpostServiceTest {
                     CorrelationId.generate(),
                 ) shouldBe JournalposthendelseIkkeBehandlet.left()
 
-                coVerify(exactly = 0) { dokarkivClient.knyttSakTilJournalpost(any(), any(), any(), any()) }
+                dokarkivTransport.mottatteKall.size shouldBe 0
             }
         }
     }
 
     @Test
     fun `oppdaterEllerFerdigstillJournalpost - oppdatering i dokarkiv feiler - returnerer JournalposthendelseIkkeBehandlet`() = medKontekst {
-        withMigratedDb(runIsolated = true) { testDataHelper ->
+        withMigratedDb { testDataHelper ->
             runTest {
-                coEvery { dokarkivClient.knyttSakTilJournalpost(any(), any(), any(), any()) } returns uventetStatus().left()
+                køSaksnummer(saksnummer)
+                dokarkivTransport.leggIKøStatusForAlleForsøk(500, body = "{}")
                 val journalposthendelseRepo = testDataHelper.journalposthendelseRepo
                 val journalpostService =
                     JournalpostService(saksbehandlingApiClient, dokarkivClient, journalposthendelseRepo, clock)
                 val journalposthendelseDB = JournalposthendelseDB(
-                    journalpostId = JournalpostId("4567"),
-                    fnr = fnrGenerator.generer().verdi,
+                    journalpostId = journalpostId,
+                    fnr = fnr,
                     brevkode = Brevkode.SØKNAD.brevkode,
                     opprettet = nå(clock),
                     sistEndret = nå(clock),
@@ -300,22 +296,22 @@ class JournalpostServiceTest {
                     CorrelationId.generate(),
                 ) shouldBe JournalposthendelseIkkeBehandlet.left()
 
-                coVerify(exactly = 0) { dokarkivClient.ferdigstillJournalpost(any()) }
+                ferdigstillKall().size shouldBe 0
             }
         }
     }
 
     @Test
     fun `oppdaterEllerFerdigstillJournalpost - ferdigstilling i dokarkiv feiler - returnerer JournalposthendelseIkkeBehandlet`() = medKontekst {
-        withMigratedDb(runIsolated = true) { testDataHelper ->
+        withMigratedDb { testDataHelper ->
             runTest {
-                coEvery { dokarkivClient.ferdigstillJournalpost(any()) } returns uventetStatus().left()
+                dokarkivTransport.leggIKøStatusForAlleForsøk(500, body = "{}")
                 val journalposthendelseRepo = testDataHelper.journalposthendelseRepo
                 val journalpostService =
                     JournalpostService(saksbehandlingApiClient, dokarkivClient, journalposthendelseRepo, clock)
                 val journalposthendelseDB = JournalposthendelseDB(
-                    journalpostId = JournalpostId("4567"),
-                    fnr = fnrGenerator.generer().verdi,
+                    journalpostId = journalpostId,
+                    fnr = fnr,
                     brevkode = Brevkode.SØKNAD.brevkode,
                     saksnummer = saksnummer,
                     journalpostOppdatertTidspunkt = nå(clock),
@@ -334,14 +330,14 @@ class JournalpostServiceTest {
 
     @Test
     fun `oppdaterEllerFerdigstillJournalpost - klage, allerede oppdatert - oppdaterer ingenting`() = medKontekst {
-        withMigratedDb(runIsolated = true) { testDataHelper ->
+        withMigratedDb { testDataHelper ->
             runTest {
                 val journalposthendelseRepo = testDataHelper.journalposthendelseRepo
                 val journalpostService =
                     JournalpostService(saksbehandlingApiClient, dokarkivClient, journalposthendelseRepo, clock)
                 val journalposthendelseDB = JournalposthendelseDB(
-                    journalpostId = JournalpostId("4567"),
-                    fnr = fnrGenerator.generer().verdi,
+                    journalpostId = journalpostId,
+                    fnr = fnr,
                     brevkode = Brevkode.KLAGE.brevkode,
                     saksnummer = saksnummer,
                     journalpostOppdatertTidspunkt = nå(clock),
@@ -366,13 +362,8 @@ class JournalpostServiceTest {
                 journalposthendelseFraDB?.journalpostFerdigstiltTidspunkt shouldBe null
                 journalposthendelseFraDB?.oppgaveId shouldBe null
 
-                coVerify(exactly = 0) { saksbehandlingApiClient.hentEllerOpprettSaksnummer(any(), any()) }
-                coVerify(exactly = 0) { dokarkivClient.knyttSakTilJournalpost(any(), any(), any(), any()) }
-                coVerify(exactly = 0) {
-                    dokarkivClient.ferdigstillJournalpost(
-                        any(),
-                    )
-                }
+                saksbehandlingTransport.mottatteKall.size shouldBe 0
+                dokarkivTransport.mottatteKall.size shouldBe 0
             }
         }
     }

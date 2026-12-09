@@ -1,6 +1,7 @@
 package no.nav.tiltakspenger.arkitektur
 
 import com.lemonappdev.konsist.api.Konsist
+import no.nav.tiltakspenger.libs.konsist.DomenepakkeUtenInfrastruktur
 import no.nav.tiltakspenger.libs.konsist.EnSetningPerLinje
 import no.nav.tiltakspenger.libs.konsist.IngenAndreHttpKlienter
 import no.nav.tiltakspenger.libs.konsist.IngenBackticksUtenMellomrom
@@ -18,7 +19,9 @@ import no.nav.tiltakspenger.libs.konsist.IngenLocalDateTimeNow
 import no.nav.tiltakspenger.libs.konsist.IngenLokaleJacksonMappere
 import no.nav.tiltakspenger.libs.konsist.IngenMuterbareTestfelter
 import no.nav.tiltakspenger.libs.konsist.IngenNowUtenClock
+import no.nav.tiltakspenger.libs.konsist.IsolertDatabasetestKonvensjon
 import no.nav.tiltakspenger.libs.konsist.LoggmaskertDeklarererToString
+import no.nav.tiltakspenger.libs.konsist.Testparallellitet
 import no.nav.tiltakspenger.libs.konsist.TilstandsfulleTyperBareIKlasser
 import org.junit.jupiter.api.Test
 import java.nio.file.Path
@@ -181,6 +184,35 @@ class FellesArkitekturKonsistTest {
                 "SaksbehandlingApiClientTest.kt",
             ),
         )
+    }
+
+    @Test
+    fun `parallellkjøring av tester er likt konfigurert i build-fila og junit-platform-properties`() {
+        Testparallellitet.assert(
+            rot = repoRot(),
+            ekstraInnstillinger = mapOf(
+                "junit.jupiter.testinstance.lifecycle.default" to "per_class",
+            ),
+        )
+    }
+
+    @Test
+    fun `isolerte databasetester har @IsolatedDatabaseTest`() {
+        IsolertDatabasetestKonvensjon.assertRunIsolatedHarAnnotasjon(Konsist.scopeFromTest())
+    }
+
+    @Test
+    fun `isolerte databasetester begrunner isolasjonen`() {
+        IsolertDatabasetestKonvensjon.assertRunIsolatedHarBegrunnelse(Konsist.scopeFromTest())
+    }
+
+    @Test
+    fun `domenepakken har verken infra-underpakker eller infra-importer`() {
+        val domenepakke = "no.nav.tiltakspenger.journalposthendelser.journalpost.domene"
+        val scope = Konsist.scopeFromProduction()
+        DomenepakkeUtenInfrastruktur.assertFinnerDomenepakken(scope, domenepakke, minstAntallFiler = 3)
+        DomenepakkeUtenInfrastruktur.assertIngenInfraUnderpakker(scope, domenepakke)
+        DomenepakkeUtenInfrastruktur.assertIngenInfraImport(scope, domenepakke)
     }
 
     /** Enmodul-repo: testens arbeidskatalog er repo-rota. */

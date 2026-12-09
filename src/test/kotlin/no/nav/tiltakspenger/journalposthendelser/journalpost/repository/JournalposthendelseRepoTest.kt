@@ -7,23 +7,21 @@ import no.nav.tiltakspenger.journalposthendelser.journalpost.domene.Brevkode
 import no.nav.tiltakspenger.journalposthendelser.journalpost.http.oppgave.OppgaveType
 import no.nav.tiltakspenger.journalposthendelser.testutils.TestDataHelper
 import no.nav.tiltakspenger.journalposthendelser.testutils.fnrGenerator
+import no.nav.tiltakspenger.journalposthendelser.testutils.nesteJournalpostId
 import no.nav.tiltakspenger.journalposthendelser.testutils.shouldBeCloseTo
 import no.nav.tiltakspenger.journalposthendelser.testutils.withMigratedDb
 import no.nav.tiltakspenger.libs.common.JournalpostId
-import no.nav.tiltakspenger.libs.common.TikkendeKlokke
 import no.nav.tiltakspenger.libs.common.nå
 import org.junit.jupiter.api.Test
-import java.time.Clock
 
 class JournalposthendelseRepoTest {
-    private val clock: Clock = TikkendeKlokke()
-
     @Test
     fun `kan lagre og hente journalposthendelse`() {
         withMigratedDb { testDataHelper ->
+            val clock = testDataHelper.clock
             val repo = testDataHelper.journalposthendelseRepo
             val journalposthendelseDB = JournalposthendelseDB(
-                journalpostId = JournalpostId("1234567"),
+                journalpostId = nesteJournalpostId(),
                 fnr = fnrGenerator.generer().verdi,
                 brevkode = Brevkode.SØKNAD.brevkode,
                 saksnummer = "202509151003",
@@ -59,9 +57,10 @@ class JournalposthendelseRepoTest {
     @Test
     fun `kan oppdatere journalposthendelse`() {
         withMigratedDb { testDataHelper ->
+            val clock = testDataHelper.clock
             val repo = testDataHelper.journalposthendelseRepo
             val journalposthendelseDB = JournalposthendelseDB(
-                journalpostId = JournalpostId("1234567"),
+                journalpostId = nesteJournalpostId(),
                 fnr = fnrGenerator.generer().verdi,
                 brevkode = Brevkode.SØKNAD.brevkode,
                 saksnummer = "202509151003",
