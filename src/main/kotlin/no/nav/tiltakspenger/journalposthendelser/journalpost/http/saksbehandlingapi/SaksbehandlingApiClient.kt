@@ -2,6 +2,7 @@ package no.nav.tiltakspenger.journalposthendelser.journalpost.http.saksbehandlin
 
 import arrow.core.Either
 import no.nav.tiltakspenger.libs.common.CorrelationId
+import no.nav.tiltakspenger.libs.common.Loggmaskert
 import no.nav.tiltakspenger.libs.httpklient.HttpKlientError
 import no.nav.tiltakspenger.libs.httpklient.infra.HttpKlient
 import no.nav.tiltakspenger.libs.httpklient.infra.HttpKlientConfig
@@ -64,10 +65,13 @@ class SaksbehandlingApiClient(
     }
 }
 
+/**
+ * Request-kropp til saksnummer-endepunktet i saksbehandling-api.
+ * [fnr] er et fødselsnummer (personopplysning) og maskeres i `toString()` for å hindre lekkasje i vanlige logger.
+ */
 data class FnrDTO(
     val fnr: String,
-) {
-    /** [fnr] er PII og skal ikke bli med om noen logger hele objektet. */
+) : Loggmaskert {
     override fun toString() = "FnrDTO(fnr=*****)"
 }
 

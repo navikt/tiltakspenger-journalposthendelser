@@ -4,7 +4,6 @@ import arrow.core.left
 import arrow.core.right
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
-import io.mockk.clearMocks
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.mockk
@@ -23,25 +22,27 @@ import no.nav.tiltakspenger.libs.common.TikkendeKlokke
 import no.nav.tiltakspenger.libs.common.getOrFail
 import no.nav.tiltakspenger.libs.common.nå
 import no.nav.tiltakspenger.libs.httpklient.HttpKlientError
-import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import java.time.Clock
 
 // TODO jah: HTTP-klientene mockes her.
 // Kunne vært ekte e2e ved å bruke reelle klienter med FakeHttpTransport (som klienttestene gjør), så hele flyten dekkes uten mockk.
 class JournalpostServiceTest {
-    private val saksbehandlingApiClient = mockk<SaksbehandlingApiClient>()
-    private val dokarkivClient = mockk<DokarkivClient>(relaxed = true)
     private val saksnummer = "34567"
-    private val clock: Clock = TikkendeKlokke()
 
-    @BeforeEach
-    fun clearMockData() {
-        clearMocks(saksbehandlingApiClient, dokarkivClient)
-        coEvery { saksbehandlingApiClient.hentEllerOpprettSaksnummer(any(), any()) } returns saksnummer.right()
-        coEvery { dokarkivClient.knyttSakTilJournalpost(any(), any(), any(), any()) } returns Unit.right()
-        coEvery { dokarkivClient.ferdigstillJournalpost(any()) } returns Unit.right()
+    private inner class TestKontekst {
+        val saksbehandlingApiClient = mockk<SaksbehandlingApiClient>()
+        val dokarkivClient = mockk<DokarkivClient>(relaxed = true)
+        val clock: Clock = TikkendeKlokke()
+
+        init {
+            coEvery { saksbehandlingApiClient.hentEllerOpprettSaksnummer(any(), any()) } returns saksnummer.right()
+            coEvery { dokarkivClient.knyttSakTilJournalpost(any(), any(), any(), any()) } returns Unit.right()
+            coEvery { dokarkivClient.ferdigstillJournalpost(any()) } returns Unit.right()
+        }
     }
+
+    private fun medKontekst(block: TestKontekst.() -> Unit) = TestKontekst().block()
 
     private fun uventetStatus() = HttpKlientError.UventetStatus(
         statusCode = 500,
@@ -50,7 +51,7 @@ class JournalpostServiceTest {
     )
 
     @Test
-    fun `oppdaterEllerFerdigstillJournalpost - papirsoknad - oppdaterer og ferdigstiller`() {
+    fun `oppdaterEllerFerdigstillJournalpost - papirsoknad - oppdaterer og ferdigstiller`() = medKontekst {
         withMigratedDb(runIsolated = true) { testDataHelper ->
             runTest {
                 val journalposthendelseRepo = testDataHelper.journalposthendelseRepo
@@ -105,7 +106,7 @@ class JournalpostServiceTest {
     }
 
     @Test
-    fun `oppdaterEllerFerdigstillJournalpost - papirsoknad, oppdatert, ikke ferdigstilt - ferdigstiller`() {
+    fun `oppdaterEllerFerdigstillJournalpost - papirsoknad, oppdatert, ikke ferdigstilt - ferdigstiller`() = medKontekst {
         withMigratedDb(runIsolated = true) { testDataHelper ->
             runTest {
                 val journalposthendelseRepo = testDataHelper.journalposthendelseRepo
@@ -150,7 +151,7 @@ class JournalpostServiceTest {
     }
 
     @Test
-    fun `oppdaterEllerFerdigstillJournalpost - papirsoknad, ferdigstilt - oppdaterer ingenting`() {
+    fun `oppdaterEllerFerdigstillJournalpost - papirsoknad, ferdigstilt - oppdaterer ingenting`() = medKontekst {
         withMigratedDb(runIsolated = true) { testDataHelper ->
             runTest {
                 val journalposthendelseRepo = testDataHelper.journalposthendelseRepo
@@ -196,7 +197,7 @@ class JournalpostServiceTest {
     }
 
     @Test
-    fun `oppdaterEllerFerdigstillJournalpost - klage - oppdaterer, ferdigstiller ikke`() {
+    fun `oppdaterEllerFerdigstillJournalpost - klage - oppdaterer, ferdigstiller ikke`() = medKontekst {
         withMigratedDb(runIsolated = true) { testDataHelper ->
             runTest {
                 val journalposthendelseRepo = testDataHelper.journalposthendelseRepo
@@ -251,7 +252,7 @@ class JournalpostServiceTest {
     }
 
     @Test
-    fun `oppdaterEllerFerdigstillJournalpost - henting av saksnummer feiler - returnerer JournalposthendelseIkkeBehandlet`() {
+    fun `oppdaterEllerFerdigstillJournalpost - henting av saksnummer feiler - returnerer JournalposthendelseIkkeBehandlet`() = medKontekst {
         withMigratedDb(runIsolated = true) { testDataHelper ->
             runTest {
                 coEvery { saksbehandlingApiClient.hentEllerOpprettSaksnummer(any(), any()) } returns uventetStatus().left()
@@ -278,7 +279,7 @@ class JournalpostServiceTest {
     }
 
     @Test
-    fun `oppdaterEllerFerdigstillJournalpost - oppdatering i dokarkiv feiler - returnerer JournalposthendelseIkkeBehandlet`() {
+    fun `oppdaterEllerFerdigstillJournalpost - oppdatering i dokarkiv feiler - returnerer JournalposthendelseIkkeBehandlet`() = medKontekst {
         withMigratedDb(runIsolated = true) { testDataHelper ->
             runTest {
                 coEvery { dokarkivClient.knyttSakTilJournalpost(any(), any(), any(), any()) } returns uventetStatus().left()
@@ -305,7 +306,7 @@ class JournalpostServiceTest {
     }
 
     @Test
-    fun `oppdaterEllerFerdigstillJournalpost - ferdigstilling i dokarkiv feiler - returnerer JournalposthendelseIkkeBehandlet`() {
+    fun `oppdaterEllerFerdigstillJournalpost - ferdigstilling i dokarkiv feiler - returnerer JournalposthendelseIkkeBehandlet`() = medKontekst {
         withMigratedDb(runIsolated = true) { testDataHelper ->
             runTest {
                 coEvery { dokarkivClient.ferdigstillJournalpost(any()) } returns uventetStatus().left()
@@ -332,7 +333,7 @@ class JournalpostServiceTest {
     }
 
     @Test
-    fun `oppdaterEllerFerdigstillJournalpost - klage, allerede oppdatert - oppdaterer ingenting`() {
+    fun `oppdaterEllerFerdigstillJournalpost - klage, allerede oppdatert - oppdaterer ingenting`() = medKontekst {
         withMigratedDb(runIsolated = true) { testDataHelper ->
             runTest {
                 val journalposthendelseRepo = testDataHelper.journalposthendelseRepo

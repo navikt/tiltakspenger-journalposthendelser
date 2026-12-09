@@ -8,6 +8,7 @@ import no.nav.tiltakspenger.libs.ktor.common.oppstart.Bakgrunnsprosessoppsett
 import no.nav.tiltakspenger.libs.ktor.common.oppstart.KafkaConsumerOppsett
 import no.nav.tiltakspenger.libs.ktor.common.oppstart.prometheusMeterRegistry
 import no.nav.tiltakspenger.libs.ktor.common.oppstart.startApp
+import no.nav.tiltakspenger.libs.logging.maskert
 import no.nav.tiltakspenger.libs.tid.zoneIdOslo
 import java.time.Clock
 
@@ -29,7 +30,8 @@ fun start(
     applicationContext: ApplicationContext = ApplicationContext(clock, prometheusMeterRegistry()),
 ) {
     Thread.setDefaultUncaughtExceptionHandler { _, e ->
-        log.error(e) { e.message }
+        log.error(e.maskert()) { "Uhåndtert feil i tråd. ${applicationContext.sikkerlogg.seSikkerlogg}" }
+        applicationContext.sikkerlogg.error(e) { "Uhåndtert feil i tråd: ${e.message}" }
     }
     log.info { "starting server" }
 

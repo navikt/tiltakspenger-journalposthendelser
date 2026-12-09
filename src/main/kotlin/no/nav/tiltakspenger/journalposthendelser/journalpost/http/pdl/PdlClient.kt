@@ -5,6 +5,7 @@ import arrow.core.flatMap
 import arrow.core.left
 import arrow.core.right
 import no.nav.tiltakspenger.journalposthendelser.infra.graphql.GraphQLResponse
+import no.nav.tiltakspenger.libs.common.Loggmaskert
 import no.nav.tiltakspenger.libs.httpklient.HttpKlientMetadata
 import no.nav.tiltakspenger.libs.httpklient.infra.HttpKlient
 import no.nav.tiltakspenger.libs.httpklient.infra.HttpKlientConfig
@@ -112,8 +113,11 @@ class PdlClient(
 
 data class HentIdenterRequest(val query: String, val variables: PdlVariables)
 
-data class PdlVariables(val ident: String) {
-    /** Identen er et fødselsnummer, så den maskeres i logger og feilmeldinger. */
+/**
+ * GraphQL-variabler for oppslag av gjeldende ident i PDL.
+ * [ident] er en personident (personopplysning) og maskeres i `toString()` for å hindre lekkasje i vanlige logger.
+ */
+data class PdlVariables(val ident: String) : Loggmaskert {
     override fun toString() = "PdlVariables(ident=*****)"
 }
 

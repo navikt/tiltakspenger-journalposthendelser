@@ -3,16 +3,23 @@ package no.nav.tiltakspenger.arkitektur
 import com.lemonappdev.konsist.api.Konsist
 import no.nav.tiltakspenger.libs.konsist.EnSetningPerLinje
 import no.nav.tiltakspenger.libs.konsist.IngenAndreHttpKlienter
+import no.nav.tiltakspenger.libs.konsist.IngenBackticksUtenMellomrom
 import no.nav.tiltakspenger.libs.konsist.IngenClockDefault
+import no.nav.tiltakspenger.libs.konsist.IngenClockSystem
+import no.nav.tiltakspenger.libs.konsist.IngenGlobalMocking
 import no.nav.tiltakspenger.libs.konsist.IngenHardkodedeFnr
 import no.nav.tiltakspenger.libs.konsist.IngenImportKunForKDoc
 import no.nav.tiltakspenger.libs.konsist.IngenInternalModifier
 import no.nav.tiltakspenger.libs.konsist.IngenJUnit4
+import no.nav.tiltakspenger.libs.konsist.IngenJUnitLivssyklus
 import no.nav.tiltakspenger.libs.konsist.IngenJackson2
 import no.nav.tiltakspenger.libs.konsist.IngenJupiterAsserts
 import no.nav.tiltakspenger.libs.konsist.IngenLocalDateTimeNow
 import no.nav.tiltakspenger.libs.konsist.IngenLokaleJacksonMappere
+import no.nav.tiltakspenger.libs.konsist.IngenMuterbareTestfelter
 import no.nav.tiltakspenger.libs.konsist.IngenNowUtenClock
+import no.nav.tiltakspenger.libs.konsist.LoggmaskertDeklarererToString
+import no.nav.tiltakspenger.libs.konsist.TilstandsfulleTyperBareIKlasser
 import org.junit.jupiter.api.Test
 import java.nio.file.Path
 
@@ -115,6 +122,65 @@ class FellesArkitekturKonsistTest {
     @Test
     fun `ingen ellevesifrede tall er hardkodet`() {
         IngenHardkodedeFnr.assert(repoRot())
+    }
+
+    @Test
+    fun `loggmaskerte dataklasser deklarerer sin egen toString`() {
+        LoggmaskertDeklarererToString.assert(Konsist.scopeFromProduction())
+    }
+
+    @Test
+    fun `ingen Clock-system utenfor composition root`() {
+        IngenClockSystem.assert(
+            scope = Konsist.scopeFromProject(),
+            unntatteFilstier = setOf("Application.kt"),
+        )
+    }
+
+    @Test
+    fun `tilstandsfulle typer eies bare av klasser`() {
+        TilstandsfulleTyperBareIKlasser.assert(
+            scope = Konsist.scopeFromProduction(),
+            unntatteFilstier = setOf("Application.kt"),
+        )
+    }
+
+    @Test
+    fun `ingen backticks rundt navn uten mellomrom`() {
+        IngenBackticksUtenMellomrom.assert(Konsist.scopeFromProject())
+    }
+
+    @Test
+    fun `ingen global mocking i tester`() {
+        IngenGlobalMocking.assert(Konsist.scopeFromTest())
+    }
+
+    @Test
+    fun `ingen JUnit-livssyklus i tester`() {
+        IngenJUnitLivssyklus.assert(Konsist.scopeFromTest())
+    }
+
+    @Test
+    fun `ingen muterbare felter i testklasser`() {
+        IngenMuterbareTestfelter.assert(Konsist.scopeFromTest())
+    }
+
+    /**
+     * Klienttestene har én wire-format-test hver som verifiserer default `JavaHttpTransport` over WireMock, mens øvrige tester bruker `FakeHttpTransport`.
+     * Regelen kalles fullkvalifisert slik at import av `WireMockKunForWireFormat` ikke slår ut på selve arkitekturtesten.
+     */
+    @Test
+    fun `WireMock brukes kun i whitelistede wire-format-tester`() {
+        no.nav.tiltakspenger.libs.konsist.WireMockKunForWireFormat.assert(
+            scope = Konsist.scopeFromTest(),
+            tillatteFiler = setOf(
+                "DokarkivClientTest.kt",
+                "OppgaveClientTest.kt",
+                "PdlClientTest.kt",
+                "SafJournalpostClientTest.kt",
+                "SaksbehandlingApiClientTest.kt",
+            ),
+        )
     }
 
     /** Enmodul-repo: testens arbeidskatalog er repo-rota. */

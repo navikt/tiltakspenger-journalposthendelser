@@ -6,7 +6,6 @@ import io.kotest.assertions.throwables.shouldNotThrowAny
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.shouldBe
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry
-import io.mockk.clearAllMocks
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
@@ -17,20 +16,21 @@ import no.nav.tiltakspenger.journalposthendelser.journalpost.Journalposthendelse
 import no.nav.tiltakspenger.journalposthendelser.journalpost.domene.JournalposthendelseIkkeBehandlet
 import no.nav.tiltakspenger.journalposthendelser.testutils.lokalAvroKafkaConfig
 import no.nav.tiltakspenger.libs.common.fixedClock
-import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
 
 class JournalposthendelseConsumerTest {
-    private val journalposthendelseService = mockk<JournalposthendelseService>()
-    private val consumer = JournalposthendelseConsumer(
-        topic = "test-topic",
-        avroKafkaConfig = lokalAvroKafkaConfig,
-        journalposthendelseService = journalposthendelseService,
-        clock = fixedClock,
-        meterRegistry = SimpleMeterRegistry(),
-    )
+    private class TestKontekst {
+        val journalposthendelseService = mockk<JournalposthendelseService>()
+        val consumer = JournalposthendelseConsumer(
+            topic = "test-topic",
+            avroKafkaConfig = lokalAvroKafkaConfig,
+            journalposthendelseService = journalposthendelseService,
+            clock = fixedClock,
+            meterRegistry = SimpleMeterRegistry(),
+        )
+    }
 
     fun journalføringshendelseFraKafka(
         hendelsesType: String = "TemaEndret",
@@ -47,50 +47,48 @@ class JournalposthendelseConsumerTest {
         behandlingstema = null,
     )
 
-    @BeforeEach
-    fun setup() {
-        clearAllMocks()
-    }
-
     @Test
     fun `prosesserer JournalpostMottatt-hendelser for tiltakspenger`() = runTest {
+        val kontekst = TestKontekst()
         val hendelseRecord = lagMockkJournalfoeringHendelseRecord(
             hendelsesType = "JournalpostMottatt",
             temaNytt = "IND",
         )
 
-        coEvery { journalposthendelseService.behandleJournalpostHendelse(any()) } returns Unit.right()
+        coEvery { kontekst.journalposthendelseService.behandleJournalpostHendelse(any()) } returns Unit.right()
 
-        consumer.consume("key", hendelseRecord)
+        kontekst.consumer.consume("key", hendelseRecord)
 
-        coVerify { journalposthendelseService.behandleJournalpostHendelse(journalføringshendelseFraKafka(hendelsesType = "JournalpostMottatt")) }
+        coVerify { kontekst.journalposthendelseService.behandleJournalpostHendelse(journalføringshendelseFraKafka(hendelsesType = "JournalpostMottatt")) }
     }
 
     @Test
     fun `prosesserer TemaEndret-hendelser for tiltakspenger`() = runTest {
+        val kontekst = TestKontekst()
         val hendelseRecord = lagMockkJournalfoeringHendelseRecord(
             hendelsesType = "TemaEndret",
             temaNytt = "IND",
         )
 
-        coEvery { journalposthendelseService.behandleJournalpostHendelse(any()) } returns Unit.right()
+        coEvery { kontekst.journalposthendelseService.behandleJournalpostHendelse(any()) } returns Unit.right()
 
-        consumer.consume("key", hendelseRecord)
+        kontekst.consumer.consume("key", hendelseRecord)
 
-        coVerify { journalposthendelseService.behandleJournalpostHendelse(journalføringshendelseFraKafka(hendelsesType = "TemaEndret")) }
+        coVerify { kontekst.journalposthendelseService.behandleJournalpostHendelse(journalføringshendelseFraKafka(hendelsesType = "TemaEndret")) }
     }
 
     @Test
     fun `kaster nar behandlingen feiler, slik at hendelsen forsokes pa nytt`() = runTest {
+        val kontekst = TestKontekst()
         val hendelseRecord = lagMockkJournalfoeringHendelseRecord(
             hendelsesType = "JournalpostMottatt",
             temaNytt = "IND",
         )
 
-        coEvery { journalposthendelseService.behandleJournalpostHendelse(any()) } returns JournalposthendelseIkkeBehandlet.left()
+        coEvery { kontekst.journalposthendelseService.behandleJournalpostHendelse(any()) } returns JournalposthendelseIkkeBehandlet.left()
 
         shouldThrow<IllegalStateException> {
-            consumer.consume("key", hendelseRecord)
+            kontekst.consumer.consume("key", hendelseRecord)
         }
     }
 
@@ -99,7 +97,7 @@ class JournalposthendelseConsumerTest {
         val consumerUtenBroker = JournalposthendelseConsumer(
             topic = "test-topic-run-stop",
             avroKafkaConfig = lokalAvroKafkaConfig,
-            journalposthendelseService = journalposthendelseService,
+            journalposthendelseService = mockk<JournalposthendelseService>(),
             clock = fixedClock,
             meterRegistry = SimpleMeterRegistry(),
         )
@@ -116,7 +114,7 @@ class JournalposthendelseConsumerTest {
         shouldNotThrowAny {
             JournalposthendelseConsumer(
                 topic = "test-topic-default-config",
-                journalposthendelseService = journalposthendelseService,
+                journalposthendelseService = mockk<JournalposthendelseService>(),
                 clock = fixedClock,
                 meterRegistry = SimpleMeterRegistry(),
             )
@@ -126,27 +124,29 @@ class JournalposthendelseConsumerTest {
     @ParameterizedTest
     @ValueSource(strings = ["EndeligJournalført", "JournalpostUtgått"])
     fun `prosesserer ikke andre typer hendelser`(hendelsesType: String) = runTest {
+        val kontekst = TestKontekst()
         val hendelseRecord = lagMockkJournalfoeringHendelseRecord(
             hendelsesType = hendelsesType,
             temaNytt = "IND",
         )
 
-        consumer.consume("key", hendelseRecord)
+        kontekst.consumer.consume("key", hendelseRecord)
 
-        coVerify(exactly = 0) { journalposthendelseService.behandleJournalpostHendelse(any()) }
+        coVerify(exactly = 0) { kontekst.journalposthendelseService.behandleJournalpostHendelse(any()) }
     }
 
     @ParameterizedTest
     @ValueSource(strings = ["AAP", "DAG", "SYM"])
     fun `prosesserer ikke andre temaer enn tiltakspenger`(temaNytt: String) = runTest {
+        val kontekst = TestKontekst()
         val hendelseRecord = lagMockkJournalfoeringHendelseRecord(
             hendelsesType = "JournalpostMottatt",
             temaNytt = temaNytt,
         )
 
-        consumer.consume("key", hendelseRecord)
+        kontekst.consumer.consume("key", hendelseRecord)
 
-        coVerify(exactly = 0) { journalposthendelseService.behandleJournalpostHendelse(any()) }
+        coVerify(exactly = 0) { kontekst.journalposthendelseService.behandleJournalpostHendelse(any()) }
     }
 
     fun lagMockkJournalfoeringHendelseRecord(
