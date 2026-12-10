@@ -15,7 +15,7 @@ val kafkaVersion = "4.3.2"
 val caffeineVersion = "3.2.4"
 val prometeusVersion = "1.17.1"
 val testContainersVersion = "2.0.5"
-val kotestVersion = "6.2.4"
+val kotestVersion = "6.2.6"
 
 fun isNonStable(version: String): Boolean {
     val stableKeyword = listOf("RELEASE", "FINAL", "GA").any { version.uppercase().contains(it) }
