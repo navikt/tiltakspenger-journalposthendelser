@@ -4,7 +4,7 @@ import org.gradle.api.tasks.testing.logging.TestExceptionFormat
 
 val mainClassFile = "no.nav.tiltakspenger.journalposthendelser.ApplicationKt"
 
-val felleslibVersion = "0.0.20261209134632"
+val felleslibVersion = "0.0.20261209171944"
 val ktorVersion = "3.6.0"
 val confluentVersion = "8.3.2"
 val avroVersion = "1.12.2"

@@ -5,6 +5,7 @@ import com.marcinziolo.kotlin.wiremock.post
 import com.marcinziolo.kotlin.wiremock.returns
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldNotBeBlank
 import io.kotest.matchers.types.shouldBeInstanceOf
 import kotlinx.coroutines.test.runTest
 import no.nav.tiltakspenger.journalposthendelser.testutils.fnrGenerator
@@ -59,7 +60,9 @@ class SaksbehandlingApiClientTest {
 
     @Test
     fun `toString på FnrDTO maskerer fnr`() {
-        FnrDTO(fnr).toString() shouldBe "FnrDTO(fnr=*****)"
+        val dto = FnrDTO(fnr)
+        dto.toString() shouldBe "FnrDTO(fnr=*****)"
+        dto.begrunnelse().shouldNotBeBlank()
     }
 
     @Test

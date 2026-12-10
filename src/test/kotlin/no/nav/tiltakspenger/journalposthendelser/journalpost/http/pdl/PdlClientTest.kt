@@ -5,6 +5,7 @@ import com.marcinziolo.kotlin.wiremock.post
 import com.marcinziolo.kotlin.wiremock.returns
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldNotBeBlank
 import io.kotest.matchers.types.shouldBeInstanceOf
 import kotlinx.coroutines.test.runTest
 import no.nav.tiltakspenger.journalposthendelser.testutils.fnrGenerator
@@ -130,6 +131,8 @@ class PdlClientTest {
 
     @Test
     fun `identen maskeres i toString på requesten`() {
-        PdlVariables(ident = fnr).toString() shouldBe "PdlVariables(ident=*****)"
+        val variables = PdlVariables(ident = fnr)
+        variables.toString() shouldBe "PdlVariables(ident=*****)"
+        variables.begrunnelse().shouldNotBeBlank()
     }
 }

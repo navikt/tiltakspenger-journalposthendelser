@@ -2,7 +2,7 @@ package no.nav.tiltakspenger.journalposthendelser.journalpost.http.saksbehandlin
 
 import arrow.core.Either
 import no.nav.tiltakspenger.libs.common.CorrelationId
-import no.nav.tiltakspenger.libs.common.Loggmaskert
+import no.nav.tiltakspenger.libs.common.personopplysning.Personopplysning
 import no.nav.tiltakspenger.libs.httpklient.HttpKlientError
 import no.nav.tiltakspenger.libs.httpklient.infra.HttpKlient
 import no.nav.tiltakspenger.libs.httpklient.infra.HttpKlientConfig
@@ -71,7 +71,10 @@ class SaksbehandlingApiClient(
  */
 data class FnrDTO(
     val fnr: String,
-) : Loggmaskert {
+) : Personopplysning {
+    override fun begrunnelse(): String =
+        "Inneholder fødselsnummer som identifiserer en person entydig ved oppslag eller opprettelse av saksnummer."
+
     override fun toString() = "FnrDTO(fnr=*****)"
 }
 
